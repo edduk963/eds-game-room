@@ -670,8 +670,8 @@ export function renderLobby(root) {
         <div id="snl-finalrule-row" class="mm-rounds-row" style="margin-top:4px;">
           <span>Final tile:</span>
           <div class="mm-rounds-btns" id="snl-finalrule-btns">
-            <button class="mm-rounds-btn mm-rounds-selected" data-snl-final="exact">Exact</button>
-            <button class="mm-rounds-btn ghost" data-snl-final="pass">Pass</button>
+            <button class="mm-rounds-btn mm-rounds-selected" data-snl-final="exact" title="Land exactly on the last tile to win — overshoot bounces you back">Exact</button>
+            <button class="mm-rounds-btn ghost" data-snl-final="pass" title="Reaching or passing the last tile wins">Pass</button>
           </div>
         </div>
         <div class="mm-rounds-row" id="snl-powerups-row" style="margin-top:4px;">
@@ -1157,7 +1157,8 @@ export function renderLobby(root) {
         b.classList.toggle('ghost', !sel);
         b.disabled = state.role !== 'host';
       });
-      snlFinalRuleRow.style.display = (selectedSnlWinCondition === 'race' && !snlLocked) ? 'flex' : 'none';
+      // Race and Endurance both finish at the summit, so the rule applies (and shows) for both.
+      snlFinalRuleRow.style.display = !snlLocked ? 'flex' : 'none';
       snlFinalRuleBtns.querySelectorAll('[data-snl-final]').forEach(b => {
         const sel = b.dataset.snlFinal === selectedSnlFinalRule;
         b.classList.toggle('mm-rounds-selected', sel);
