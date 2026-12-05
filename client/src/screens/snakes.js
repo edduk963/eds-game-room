@@ -28,7 +28,7 @@ export function renderSnakes(root) {
 // ─────────────────────────────────────────────────────────────────────────────
 function renderController(root) {
   const board = generateBoard(state.seed, {
-    boardSize: state.snlBoardSize, density: state.snlDensity, coopBetray: false,
+    boardSize: state.snlBoardSize, density: state.snlDensity, coopBetray: false, aiList: !!state.snlAiList,
   });
   const forfeitDeck = buildForfeitDeck(state.seed, state.snlForfeitCards, state.snlForfeitLines, state.snlAiList);
   let forfeitIdx = 0;
@@ -226,7 +226,7 @@ function renderClimber(root) {
           snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut,
           playerCount, role, forfeitDuration } = state;
 
-  const board = generateBoard(seed, { boardSize: snlBoardSize, density: snlDensity, coopBetray: snlCoopBetray });
+  const board = generateBoard(seed, { boardSize: snlBoardSize, density: snlDensity, coopBetray: snlCoopBetray, aiList: !!state.snlAiList });
   const { n, snakes, ladders, forfeitTiles, pickupTiles, forkTiles } = board;
 
   const isSolo    = snlMode === 'solo';

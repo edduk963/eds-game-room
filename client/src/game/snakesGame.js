@@ -136,13 +136,16 @@ export function tileGridPos(tile, cols) {
 }
 
 export function generateBoard(seed, opts) {
-  const { boardSize = 'standard', density = 'even', coopBetray = false } = opts || {};
+  const { boardSize = 'standard', density = 'even', coopBetray = false, aiList = false } = opts || {};
   const n = BOARD_SIZES[boardSize] || 100;
   const cols = COLS[boardSize] || 10;
   const preset = (DENSITY_PRESETS[boardSize] || DENSITY_PRESETS.standard)[density] || DENSITY_PRESETS.standard.even;
   const rng = makeRng((seed ^ 0xb0a1d5ee) >>> 0);
 
-  const { ladders: numLadders, snakes: numSnakes, forfeits: numForfeits, pickups: numPickups, forks: numForks } = preset;
+  const { ladders: numLadders, snakes: numSnakes, forfeits: presetForfeits, pickups: numPickups, forks: numForks } = preset;
+  // With the AI forfeit list on there are far more cards to get through, so the board
+  // gets ~30% more forfeit tiles (rounded). Off = the preset numbers as-is.
+  const numForfeits = aiList ? Math.round(presetForfeits * 1.3) : presetForfeits;
   // Minimum tile gap enforced between snake heads / ladder bottoms so hazards read as
   // spread across the board rather than clustering in one stretch.
   const minGap = Math.max(3, Math.floor(n / 18));
