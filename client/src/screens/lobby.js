@@ -691,11 +691,11 @@ export function renderLobby(root) {
         <div class="mm-rounds-row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px;">
           <span>Custom forfeits <span style="font-size:11px;color:var(--muted)">(one per line — mixed in with the built-in vibe/edge/task/surrender cards; prefix with [1], [2], or [3] to set severity tier, default tier 1)</span>:</span>
           <textarea id="snl-forfeits-input" rows="5"
-            placeholder="[1] 10 push-ups&#10;[2] Wear the vibe for 1 minute&#10;[3] Lose an item of clothing"
+            placeholder="[1] 10 push-ups&#10;[2] Wear the vibe for 1 minute&#10;[3] Edge 3 times"
             style="width:100%;box-sizing:border-box;resize:vertical;font-size:13px;line-height:1.5;padding:8px 10px;border-radius:8px;border:1px solid #2a3556;background:#0f1626;color:var(--ink);font-family:inherit;"></textarea>
         </div>
         <div class="mm-rounds-row" style="margin-top:4px;">
-          <span title="Adds 100 extra forfeits (AI generated) to the deck alongside the built-in cards and your custom lines.">AI generated list:</span>
+          <span title="Adds 98 extra forfeits (AI generated) to the deck alongside the built-in cards and your custom lines.">AI generated list:</span>
           <div class="mm-rounds-btns" id="snl-ailist-btns">
             <button class="mm-rounds-btn ghost" data-snl-ailist="on">On</button>
             <button class="mm-rounds-btn mm-rounds-selected" data-snl-ailist="off">Off</button>
