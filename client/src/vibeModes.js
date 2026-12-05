@@ -37,14 +37,15 @@ export function vibeModeLabel(id) {
 // contextual intensity, 0..1) so patterns still respect e.g. "close to losing" ramps.
 // Percentages below are literal fractions of `base` — at base=1.0 they reach their
 // full spec'd peak.
-export function createVibeModeDriver(mode) {
+// `rand` lets two players run the 'random' mode in lockstep from a shared seed.
+export function createVibeModeDriver(mode, rand = Math.random) {
   let t = 0;
   let randomTarget = 0.5;
   let randomHoldMs = 500;
 
   function pickRandom() {
-    randomTarget = 0.30 + Math.random() * 0.70; // 30%–100%
-    randomHoldMs = 200 + Math.random() * 1300;   // 0.2s–1.5s
+    randomTarget = 0.30 + rand() * 0.70; // 30%–100%
+    randomHoldMs = 200 + rand() * 1300;   // 0.2s–1.5s
     t = 0;
   }
   if (mode === 'random') pickRandom();

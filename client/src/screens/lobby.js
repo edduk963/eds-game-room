@@ -62,10 +62,12 @@ export function renderLobby(root) {
   let selectedSnlFinalRule = 'exact';
   let selectedSnlPowerups = true;
   let selectedSnlCoopBetray = false;
-  let selectedSnlForfeitCards = ['vibe', 'edge', 'task', 'surrender'];
+  // No longer a lobby option — every built-in category is always in the deck.
+  const selectedSnlForfeitCards = ['vibe', 'edge', 'task', 'surrender'];
   let selectedSnlForfeitLines = [];
   let selectedSnlAmbient = false;
   let selectedSnlTapOut = false;
+  let selectedSnlAiList = false;
   let selectedMemMode = 'versus';
   let selectedMemForfeitLines = [];
   let selectedMemVibeDurations = [];
@@ -662,7 +664,7 @@ export function renderLobby(root) {
           <span>Win condition:</span>
           <div class="mm-rounds-btns" id="snl-win-btns">
             <button class="mm-rounds-btn mm-rounds-selected" data-snl-win="race">Race</button>
-            <button class="mm-rounds-btn ghost" data-snl-win="endurance">Endurance</button>
+            <button class="mm-rounds-btn ghost" data-snl-win="endurance" title="Race to the summit, but each player has an 'I came' button — if everyone comes first, the game ends and you all take a joint forfeit">Endurance</button>
           </div>
         </div>
         <div id="snl-finalrule-row" class="mm-rounds-row" style="margin-top:4px;">
@@ -686,18 +688,18 @@ export function renderLobby(root) {
             <button class="mm-rounds-btn mm-rounds-selected" data-snl-fork="off">Off</button>
           </div>
         </div>
-        <div class="mm-rounds-row" style="margin-top:8px;flex-wrap:wrap;gap:6px;" id="snl-cards-row">
-          <span style="width:100%">Forfeit cards:</span>
-          <button class="mm-rounds-btn mm-rounds-selected" data-snl-card="vibe">⚡ Vibe</button>
-          <button class="mm-rounds-btn mm-rounds-selected" data-snl-card="edge">🌀 Edge</button>
-          <button class="mm-rounds-btn mm-rounds-selected" data-snl-card="task">🪢 Task</button>
-          <button class="mm-rounds-btn mm-rounds-selected" data-snl-card="surrender">🏳 Surrender</button>
-        </div>
         <div class="mm-rounds-row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px;">
-          <span>Custom forfeits <span style="font-size:11px;color:var(--muted)">(one per line — if any are entered they replace the categories above entirely; prefix with [1], [2], or [3] to set severity tier, default tier 1)</span>:</span>
+          <span>Custom forfeits <span style="font-size:11px;color:var(--muted)">(one per line — mixed in with the built-in vibe/edge/task/surrender cards; prefix with [1], [2], or [3] to set severity tier, default tier 1)</span>:</span>
           <textarea id="snl-forfeits-input" rows="5"
             placeholder="[1] 10 push-ups&#10;[2] Wear the vibe for 1 minute&#10;[3] Lose an item of clothing"
             style="width:100%;box-sizing:border-box;resize:vertical;font-size:13px;line-height:1.5;padding:8px 10px;border-radius:8px;border:1px solid #2a3556;background:#0f1626;color:var(--ink);font-family:inherit;"></textarea>
+        </div>
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="Adds 100 extra forfeits (AI generated) to the deck alongside the built-in cards and your custom lines.">AI generated list:</span>
+          <div class="mm-rounds-btns" id="snl-ailist-btns">
+            <button class="mm-rounds-btn ghost" data-snl-ailist="on">On</button>
+            <button class="mm-rounds-btn mm-rounds-selected" data-snl-ailist="off">Off</button>
+          </div>
         </div>
         <div id="snl-ambient-row" class="mm-rounds-row" style="margin-top:4px;display:none;">
           <span>Ambient vibe:</span>
@@ -851,12 +853,12 @@ export function renderLobby(root) {
   const snlPowerupsBtns = root.querySelector('#snl-powerups-btns');
   const snlForkRow = root.querySelector('#snl-fork-row');
   const snlForkBtns = root.querySelector('#snl-fork-btns');
-  const snlCardsRow = root.querySelector('#snl-cards-row');
   const snlForfeitsInput = root.querySelector('#snl-forfeits-input');
   const snlAmbientRow = root.querySelector('#snl-ambient-row');
   const snlAmbientBtns = root.querySelector('#snl-ambient-btns');
   const snlTapOutRow = root.querySelector('#snl-tapout-row');
   const snlTapOutBtns = root.querySelector('#snl-tapout-btns');
+  const snlAiListBtns = root.querySelector('#snl-ailist-btns');
   const memConfig = root.querySelector('#memory-config');
   const memModeRow = root.querySelector('#mem-mode-row');
   const memModeBtns = root.querySelector('#mem-mode-btns');
@@ -1125,7 +1127,6 @@ export function renderLobby(root) {
       snlStakeRow.style.display = snlLocked ? 'none' : '';
       snlWinRow.style.display = snlLocked ? 'none' : '';
       snlPowerupsRow.style.display = snlLocked ? 'none' : '';
-      snlCardsRow.style.display = snlLocked ? 'none' : '';
       snlModeBtns.querySelectorAll('[data-snl-mode]').forEach(b => {
         const sel = b.dataset.snlMode === selectedSnlMode;
         b.classList.toggle('mm-rounds-selected', sel);
@@ -1177,12 +1178,6 @@ export function renderLobby(root) {
         b.classList.toggle('ghost', !sel);
         b.disabled = state.role !== 'host';
       });
-      snlCardsRow.querySelectorAll('[data-snl-card]').forEach(b => {
-        const sel = selectedSnlForfeitCards.includes(b.dataset.snlCard);
-        b.classList.toggle('mm-rounds-selected', sel);
-        b.classList.toggle('ghost', !sel);
-        b.disabled = state.role !== 'host';
-      });
       snlForfeitsInput.disabled = state.role !== 'host';
       if (document.activeElement !== snlForfeitsInput) {
         snlForfeitsInput.value = selectedSnlForfeitLines.join('\n');
@@ -1196,6 +1191,12 @@ export function renderLobby(root) {
         b.disabled = state.role !== 'host';
       });
       snlTapOutRow.style.display = (soloWatched && !snlLocked) ? 'flex' : 'none';
+      snlAiListBtns.querySelectorAll('[data-snl-ailist]').forEach(b => {
+        const sel = (b.dataset.snlAilist === 'on') === selectedSnlAiList;
+        b.classList.toggle('mm-rounds-selected', sel);
+        b.classList.toggle('ghost', !sel);
+        b.disabled = state.role !== 'host';
+      });
       snlTapOutBtns.querySelectorAll('[data-snl-tapout]').forEach(b => {
         const sel = (b.dataset.snlTapout === 'on') === selectedSnlTapOut;
         b.classList.toggle('mm-rounds-selected', sel);
@@ -1336,6 +1337,7 @@ export function renderLobby(root) {
     snlForfeitLines: selectedSnlForfeitLines,
     snlAmbient: selectedSnlAmbient,
     snlTapOut: selectedSnlTapOut,
+    snlAiList: selectedSnlAiList,
     memMode: selectedMemMode,
     memForfeitLines: selectedMemForfeitLines,
     memVibeDurations: selectedMemVibeDurations,
@@ -1432,10 +1434,10 @@ export function renderLobby(root) {
     if (ev.detail.snlFinalRule)                     selectedSnlFinalRule = ev.detail.snlFinalRule;
     if (ev.detail.snlPowerups !== undefined)        selectedSnlPowerups = !!ev.detail.snlPowerups;
     if (ev.detail.snlCoopBetray !== undefined)      selectedSnlCoopBetray = !!ev.detail.snlCoopBetray;
-    if (ev.detail.snlForfeitCards)                  selectedSnlForfeitCards = ev.detail.snlForfeitCards;
     if (ev.detail.snlForfeitLines)                  selectedSnlForfeitLines = ev.detail.snlForfeitLines;
     if (ev.detail.snlAmbient !== undefined)         selectedSnlAmbient = !!ev.detail.snlAmbient;
     if (ev.detail.snlTapOut !== undefined)          selectedSnlTapOut = !!ev.detail.snlTapOut;
+    if (ev.detail.snlAiList !== undefined)          selectedSnlAiList = !!ev.detail.snlAiList;
     if (ev.detail.memMode)                          selectedMemMode = ev.detail.memMode;
     if (ev.detail.memForfeitLines)                  selectedMemForfeitLines = ev.detail.memForfeitLines;
     if (ev.detail.memVibeDurations)                 selectedMemVibeDurations = ev.detail.memVibeDurations;
@@ -1553,7 +1555,6 @@ export function renderLobby(root) {
         selectedSnlFinalRule = 'exact';
         selectedSnlPowerups = true;
         selectedSnlCoopBetray = true;
-        selectedSnlForfeitCards = ['vibe', 'edge', 'task', 'surrender'];
         selectedSnlForfeitLines = [];
         break;
       case 'conquest':
@@ -1893,20 +1894,12 @@ export function renderLobby(root) {
     if (powerupsBtn) { selectedSnlPowerups = powerupsBtn.dataset.snlPowerups === 'on'; paintOptions(); sendConfig(); return; }
     const forkBtn = e.target.closest('[data-snl-fork]');
     if (forkBtn) { selectedSnlCoopBetray = forkBtn.dataset.snlFork === 'on'; paintOptions(); sendConfig(); return; }
-    const cardBtn = e.target.closest('[data-snl-card]');
-    if (cardBtn) {
-      const card = cardBtn.dataset.snlCard;
-      if (selectedSnlForfeitCards.includes(card)) {
-        selectedSnlForfeitCards = selectedSnlForfeitCards.filter(c => c !== card);
-      } else {
-        selectedSnlForfeitCards = [...selectedSnlForfeitCards, card];
-      }
-      paintOptions(); sendConfig(); return;
-    }
     const ambientBtn = e.target.closest('[data-snl-ambient]');
     if (ambientBtn) { selectedSnlAmbient = ambientBtn.dataset.snlAmbient === 'on'; paintOptions(); sendConfig(); return; }
     const tapOutBtn = e.target.closest('[data-snl-tapout]');
     if (tapOutBtn) { selectedSnlTapOut = tapOutBtn.dataset.snlTapout === 'on'; paintOptions(); sendConfig(); return; }
+    const aiListBtn = e.target.closest('[data-snl-ailist]');
+    if (aiListBtn) { selectedSnlAiList = aiListBtn.dataset.snlAilist === 'on'; paintOptions(); sendConfig(); return; }
   });
 
   stlConfig.addEventListener('click', (e) => {

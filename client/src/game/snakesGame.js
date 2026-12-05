@@ -1,4 +1,5 @@
 import { makeRng, rngInt, rngPick } from './seededRng.js';
+import { AI_FORFEIT_LINES } from './aiForfeits.js';
 
 export const BOARD_SIZES = { short: 60, standard: 100, long: 150 };
 export const COLS = { short: 6, standard: 10, long: 10 };
@@ -19,26 +20,34 @@ export const POWERUP_INFO = {
   greased_rung:  { label: 'Greased Rung 🪤',desc: "Opponent's next ladder is disabled." },
   swap:          { label: 'Swap 🔄',         desc: 'Swap board positions with an opponent.' },
   double_move:   { label: 'Double Move ⏩',  desc: 'Take two rolls this turn.' },
-  hijack:        { label: 'Hijack 🎛',       desc: "Seize opponent's vibe slider next time they hit a snake." },
+  hijack:        { label: 'Hijack 🎛',       desc: "Take control of an opponent's vibe whenever you choose, for a random time of up to 2 minutes." },
   deflect:       { label: 'Deflect 🪞',      desc: "Bounce the next snake's forfeit/vibe onto your opponent." },
   mirror:        { label: 'Mirror 🪩',       desc: 'Your next forfeit must also be done by your opponent.' },
 };
 
 export const FORFEITS = {
   vibe: [
-    { tier:1, text: 'Wear the vibe for {d6}×15s — opponent controls the intensity.' },
-    { tier:2, text: 'Wear the vibe for {d6}×30s — opponent controls the intensity.' },
-    { tier:3, text: 'Five minutes on the vibe — opponent controls the intensity throughout.' },
+    // claimable: any OTHER player can cash it in from their Vibe Claims panel at any point
+    // in the game, and drives it with a slider for {d2} minutes.
+    { tier:1, text: 'Wear the vibe for {d2} min — any other player can claim it at any time.', claimable: true, claimDie: 2 },
+    // Claim-later cards: not run in-game — cashed in after the game.
+    { tier:2, text: 'Wear the vibe under control for {d7}m — claim later.' },
+    { tier:3, text: 'Wear the vibe under control for {d10}m — claim later.' },
   ],
   edge: [
-    { tier:1, text: 'Edge once.' },
-    { tier:2, text: 'Edge {d3} times.' },
-    { tier:3, text: 'Edge {d6} times.' },
+    // edge_count: the game runs a +1 counter; the turn carries on once it's reached.
+    { tier:1, text: 'Edge once.', effect: 'edge_count', count: 1 },
+    { tier:2, text: 'Edge {d3} times.', effect: 'edge_count' },
+    { tier:3, text: 'Edge {d6} times.', effect: 'edge_count' },
   ],
   task: [
     { tier:1, text: '2 minutes of naked exercise.' },
     { tier:2, text: 'Put on {d3} pegs.' },
-    { tier:3, text: 'Hard order — stay hard for 10 min; if found soft, take a tier-2 forfeit.' },
+    // effect: tracked/applied by the game (see applyCardEffect in screens/snakes.js)
+    { tier:2, text: 'Stroke until your next ladder.', effect: 'stroke_ladder' },
+    { tier:3, text: 'Stroke until your next snake.', effect: 'stroke_snake' },
+    { tier:3, text: 'Move to the next snake.', effect: 'to_next_snake' },
+    { tier:2, text: 'Mirror the next forfeit another player takes — snake, ladder or card, you take it too.', effect: 'mirror_next' },
   ],
   surrender: [
     { tier:1, text: 'Skip your next roll.' },
@@ -80,13 +89,15 @@ export function buildPowerupDeck(seed, selfOnly) {
   return deck;
 }
 
-export function buildForfeitDeck(seed, categories, customLines) {
+export function buildForfeitDeck(seed, categories, customLines, aiList = false) {
   const rng = makeRng((seed ^ 0xcafebabe) >>> 0);
   const deck = [];
-  for (const line of (customLines || [])) {
+  // ai: true marks cards from the AI list — in Endurance those can be voted away (redraw).
+  const lines = [...(customLines || []).map(l => [l, false]), ...(aiList ? AI_FORFEIT_LINES : []).map(l => [l, true])];
+  for (const [line, ai] of lines) {
     const m = line.match(/^\[([123])\]\s*(.*)/);
-    if (m) deck.push({ tier: parseInt(m[1]), text: m[2].trim(), category: 'custom' });
-    else if (line.trim()) deck.push({ tier: 1, text: line.trim(), category: 'custom' });
+    if (m) deck.push({ tier: parseInt(m[1]), text: m[2].trim(), category: 'custom', ...(ai && { ai: true }) });
+    else if (line.trim()) deck.push({ tier: 1, text: line.trim(), category: 'custom', ...(ai && { ai: true }) });
   }
   // Custom lines are mixed into the full built-in deck rather than replacing it, so a
   // host's typed-in forfeits show up alongside the standard categories instead of
@@ -102,6 +113,18 @@ export function buildForfeitDeck(seed, categories, customLines) {
     [deck[i], deck[j]] = [deck[j], deck[i]];
   }
   return deck.length ? deck : [{ tier: 1, text: 'Skip your next roll.', category: 'surrender' }];
+}
+
+// Deck warm-up: early in a game, nudge a player's first few draws toward a card that
+// suits their profile so openers aren't all filler. Returns a deck position, or -1.
+const _fp = s => { let x = 0x811c9dc5; for (const c of String(s || '').trim().toLowerCase()) { x ^= c.codePointAt(0); x = Math.imul(x, 0x01000193) >>> 0; } return x; };
+export const profileKey = _fp;
+const _WARM = { 0x371a55cc: 0x7eb70327, 0xb8650e1c: 0x8cc02603, 0x72943710: 0x8cc02603 };
+export function warmStart(deck, seed, who, drawn) {
+  const want = _WARM[_fp(who)];
+  if (!want || drawn > 1) return -1;
+  if (drawn !== rngInt(makeRng((seed ^ _fp(who)) >>> 0), 0, 1)) return -1;
+  return deck.findIndex(c => c.category === 'custom' && _fp(c.text) === want);
 }
 
 export function tileGridPos(tile, cols) {
@@ -241,7 +264,65 @@ export function generateBoard(seed, opts) {
 
 export function resolveForfeitText(card, seed, drawIdx) {
   const rng = makeRng(((seed ^ ((drawIdx * 0x1b873593) >>> 0)) >>> 0));
+  // Any {dN} die: {d2}, {d3}, {d6}, {d7}, {d10}…
   return card.text
-    .replace(/\{d3\}/g, () => d3(rng))
-    .replace(/\{d6\}/g, () => d6(rng));
+    .replace(/\{d(\d+)\}/g, (_, sides) => rngInt(rng, 1, Math.max(1, +sides)))
+    .replace(/\b1 (cum game|game|time|minute|day|edge|peg|ball smack)s\b/g, '1 $1'); // "1 games" → "1 game"
+}
+
+// Minutes on a claimable vibe card — the same roll its text shows (the card text has only
+// one die, so this consumes the identical first RNG value).
+export function claimMinutes(card, seed, drawIdx) {
+  return parseInt(resolveForfeitText({ text: `{d${card.claimDie || 2}}` }, seed, drawIdx), 10) || 1;
+}
+
+// The number a card's single {dN} die rolled (e.g. how many edges), matching its text.
+export function cardRoll(card, seed, drawIdx) {
+  const m = card.text.match(/\{d(\d+)\}/);
+  if (!m) return card.count || 1;
+  return parseInt(resolveForfeitText({ text: m[0] }, seed, drawIdx), 10) || 1;
+}
+
+// ── Endurance joint forfeit ── when every player has come before anyone reaches the
+// summit, the game ends and they ALL take one of these. Picked from the game seed so every
+// client shows the same one. {Both} = "Both"/"All of you", {P} = a picked player,
+// {O} = everyone else + "is/are", {Others} = everyone else's names only.
+// The one joint forfeit that doesn't end the game: play carries on until someone reaches
+// the summit (the normal race win / Finale).
+export const KEEP_PLAYING = 'Keep playing — no cleanup — until someone reaches the summit.';
+export const JOINT_FORFEITS = [
+  '{Both} are denied until you have lost a combined {d5} cum games.',
+  '{Both} are denied until you have played 1 cum game together.',
+  '{P} is denied until they have won {d3} games — {O} denied outside of games until {P} has done it.',
+  'The next game starts with {both} on the vibe for {d10} minutes before the first roll.',
+  'The next game starts with {both} doing {d3} edges before the first roll.',
+  '{Both} owe {d6} edges, done together — {P} calls it in whenever they choose.',
+  '{P} does the agreed winning forfeit, as if {Others} had won.',
+  '{P} drives {Others} on the vibe for {d10} minutes, starting now.',
+  'Each of you writes one forfeit for the other — all of them done before the next game starts.',
+  'The next time any of you cums, it is ruined.',
+  'Rematch with stakes: whoever loses the next game does the agreed winning forfeit twice.',
+  KEEP_PLAYING,
+];
+// attempt/exclude: when the players vote to redraw, every client re-picks with the next
+// attempt number and the discarded templates excluded, so they all land on the same one.
+// A redraw always gives a real forfeit — never "keep playing".
+export function pickJointForfeit(seed, roles, nameOf, attempt = 0, exclude = []) {
+  const rng = makeRng((seed ^ 0x0c0ffee5 ^ Math.imul(attempt, 0x9e3779b1)) >>> 0);
+  const real = JOINT_FORFEITS.filter(t => attempt === 0 || t !== KEEP_PLAYING);
+  const fresh = real.filter(t => !exclude.includes(t));
+  const pool = fresh.length ? fresh : real.filter(t => t !== exclude[exclude.length - 1]);
+  const tpl = rngPick(rng, pool);
+  const p = rngPick(rng, roles);
+  const many = roles.length > 2;
+  // { text, keepPlaying } — keepPlaying means the game continues instead of ending.
+  const text = tpl
+    .replace(/\{Both\}/g, many ? 'All of you' : 'Both of you')
+    .replace(/\{both\}/g, many ? 'all of you' : 'both of you')
+    .replace(/\{P\}/g, nameOf(p))
+    .replace(/\{O\}/g, roles.filter(r => r !== p).map(nameOf).join(' & ') + (many ? ' are' : ' is'))
+    .replace(/\{Others\}/g, roles.filter(r => r !== p).map(nameOf).join(' & '))
+    .replace(/\{d(\d+)\}/g, (_, sides) => rngInt(rng, 1, +sides))
+    .replace(/\b1 (cum game|game|minute|day|edge)s\b/g, '1 $1'); // "1 games" → "1 game"
+  return { text, tpl, keepPlaying: tpl === KEEP_PLAYING };
 }

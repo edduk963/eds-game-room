@@ -58,6 +58,7 @@ export const state = {
   snlForfeitLines: [],
   snlAmbient: false,
   snlTapOut: false,
+  snlAiList: false,
   unoSpecialPacks: [],
   memMode: 'versus',
   memForfeitLines: [],
@@ -132,6 +133,7 @@ export function reset() {
   state.snlForfeitLines = [];
   state.snlAmbient = false;
   state.snlTapOut = false;
+  state.snlAiList = false;
   state.memMode = 'versus';
   state.memForfeitLines = [];
   state.memVibeDurations = [];

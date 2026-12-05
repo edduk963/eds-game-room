@@ -6,8 +6,8 @@ import * as haptics from '../haptics.js';
 import { initVibeModeBar } from '../vibeModeBar.js';
 import {
   generateBoard, rollFor, buildForfeitDeck, buildPowerupDeck,
-  tierFor, vibeSeconds as calcVibeSeconds, resolveForfeitText, tileGridPos,
-  POWERUP_INFO,
+  tierFor, vibeSeconds as calcVibeSeconds, resolveForfeitText, claimMinutes, cardRoll, pickJointForfeit, tileGridPos,
+  POWERUP_INFO, POWERUP_IDS, SELF_ONLY_POWERUP_IDS, warmStart, profileKey,
 } from '../game/snakesGame.js';
 
 let vibeModeBarInstance = null;
@@ -30,7 +30,7 @@ function renderController(root) {
   const board = generateBoard(state.seed, {
     boardSize: state.snlBoardSize, density: state.snlDensity, coopBetray: false,
   });
-  const forfeitDeck = buildForfeitDeck(state.seed, state.snlForfeitCards, state.snlForfeitLines);
+  const forfeitDeck = buildForfeitDeck(state.seed, state.snlForfeitCards, state.snlForfeitLines, state.snlAiList);
   let forfeitIdx = 0;
   const positions = { host: 1 };
 
@@ -68,7 +68,7 @@ function renderController(root) {
   injectStyles();
   vibeModeBarInstance = initVibeModeBar(root.querySelector('.snl-header'), { prepend: false });
   const bw = root.querySelector('#snl-board-wrap');
-  renderBoard(bw, board, positions);
+  renderBoard(bw, board, positions, state.snlVibeScale);
 
   const ambSlider   = root.querySelector('#snl-amb');
   const ambPct      = root.querySelector('#snl-amb-pct');
@@ -125,7 +125,7 @@ function renderController(root) {
 
   const onMoveDone = ev => {
     const { tile } = ev.detail;
-    if (tile) { positions.host = tile; renderBoard(bw, board, positions); }
+    if (tile) { positions.host = tile; renderBoard(bw, board, positions, state.snlVibeScale); }
   };
 
   const onForfeitDraw = ev => {
@@ -168,6 +168,16 @@ function renderController(root) {
 
   const onVibeStop = () => { clearInterval(timerInt); vibeSec.style.display = 'none'; };
 
+  // Hard stop: zero the ambient slider so the UI matches the stopped toy, and so the next
+  // nudge starts from 0 instead of jumping straight back to wherever it was left.
+  const onCtrlPanic = () => {
+    ambSlider.value = 0; ambPct.textContent = '0%';
+    clearInterval(timerInt); clearTimeout(ctrlSkipTimeout);
+    vibeSec.style.display = 'none';
+    statusEl.textContent = 'Hard stop — all vibes stopped.';
+  };
+  window.addEventListener('vibe-panic', onCtrlPanic);
+
   // The climber and controller are the only two connections in Watched mode — either one
   // leaving means the session can't continue, so offer a way back to the lobby to restart
   // instead of leaving the controller staring at a board that will never move again.
@@ -196,6 +206,7 @@ function renderController(root) {
   window.addEventListener('hashchange', () => {
     clearInterval(timerInt);
     clearTimeout(ctrlSkipTimeout);
+    window.removeEventListener('vibe-panic', onCtrlPanic);
     bw.__snlResizeObs?.disconnect();
     socket.removeEventListener(MSG.SNL_MOVE_DONE,    onMoveDone);
     socket.removeEventListener(MSG.SNL_FORFEIT_DRAW, onForfeitDraw);
@@ -221,7 +232,7 @@ function renderClimber(root) {
   const isSolo    = snlMode === 'solo';
   const isWatched = snlMode === 'watched';
 
-  const forfeitDeck = buildForfeitDeck(seed, snlForfeitCards, snlForfeitLines);
+  const forfeitDeck = buildForfeitDeck(seed, snlForfeitCards, snlForfeitLines, state.snlAiList);
   const powerupDeck = buildPowerupDeck(seed, isSolo || isWatched);
 
   // In Watched mode only the host (climber) ever runs this view — the guest is a
@@ -248,23 +259,42 @@ function renderClimber(root) {
   let mirrorVibeActive = false; // driver-side: true while I'm also feeling the vibe I'm driving
   let loadedDie    = null;
   let extraRoll    = false;  // double move
-  let skipNext     = false;
-  let dropPending  = false;
+  let skipTurns    = 0;      // Surrender cards: my upcoming turns to pass automatically
+  let strokeUntil  = null;   // 'snake' | 'ladder' — a "stroke until your next…" card is running
+  let strokeDoneUntil = 0;   // briefly show "stop stroking" once it's satisfied
+  const claims     = [];     // claimable vibe cards not yet cashed in: { id, victim, secs }
+  const mirrorHolders = new Set(); // roles holding "mirror the next forfeit" (same on every client)
+  let forcedDeckPos = null;  // test menu: my next landing draws this deck card
+  let forcedLanding = null;  // test menu: my next roll lands on a 'snake' | 'ladder'
+  let forcedAnyForfeit = false; // test menu: wherever my next roll lands, it's a forfeit (normal draw)
+  let hijackSeq = 0;         // counts Hijacks played (same order on every client → same ids)
+  let doubleMoveArmed = false; // the extra roll granted by Double Move is the next roll
   let gameOver     = false;
   let mercyTokens  = 0;
+  let finaleWinner = null; // set on losers once someone reaches the summit
   const FORK_MUTUAL_BETRAY_VIBE_SECS = 180;
 
-  // ── Endurance win condition ── no finish line: play until a player has taken a fixed
-  // number of forfeits, then whoever's left under the cap wins. Each client only ever
-  // counts its OWN forfeits and broadcasts once it crosses the cap, so this never depends
-  // on inferring other players' state from network events.
-  const ENDURANCE_FORFEIT_CAP = 5;
   // The Finale vibe (loser gets buzzed when the winner reaches the summit) has no
   // displayed countdown — players stop it themselves. This is just a runaway guard.
   const FINALE_VIBE_SAFETY_CAP_SECS = 3600;
+  // ── Endurance ── a normal race to the summit (reaching it still wins → Finale), plus an
+  // "I came" button for each player. If EVERY player has come before anyone reaches the
+  // summit, the game ends there and they all take one joint forfeit (same on all clients).
   const isEndurance = snlWinCondition === 'endurance' && !isSolo && !isWatched;
-  let myForfeitsTaken = 0;
-  const outRoles = new Set();
+  const cameRoles = new Set();
+  // ── Redraw votes ── AI-list cards (when the AI list is on) and the Endurance joint forfeit
+  // get a Redraw button; once EVERY player still in the game has voted for the same key,
+  // each client discards it and a new one is drawn. Keys: `card:<drawIdx>` / `joint:<n>`.
+  // A mirror (Mirror powerup or "mirror the next forfeit" card) carries over to the new card.
+  const cardRedrawOn  = !!state.snlAiList && !isSolo && !isWatched;
+  const jointRedrawOn = isEndurance;
+  const mirroredBy = new Map();       // drawIdx → mirror-card holders that card used up
+  const redrawVotes = new Map();      // key → Set of roles that voted
+  const redrawDone = new Set();       // keys already resolved (ignore late votes)
+  const redrawHandlers = new Map();   // key → callback run once the vote passes
+  const discardedPos = new Set();     // deck positions voted out — never drawn again
+  let jointAttempt = 0;
+  const jointDiscarded = [];
 
   function activeRole()   { return roles[activeIdx % roles.length]; }
   function isMyTurn()     { return activeRole() === role; }
@@ -296,6 +326,7 @@ function renderClimber(root) {
       <div id="snl-board-wrap"></div>
       <div class="snl-sidebar">
         <div id="snl-hand" class="snl-hand-wrap"></div>
+        <div id="snl-claims" class="snl-hand-wrap"></div>
         ${snlPowerups ? '<div id="snl-active-pu" class="snl-active-pu" style="display:none"></div>' : ''}
         <div class="snl-roll-area">
           <div id="snl-die" class="snl-die">🎲</div>
@@ -309,6 +340,7 @@ function renderClimber(root) {
           <div id="snl-vibe-timer" class="snl-vibe-timer">—</div>
         </div>
         ${isSolo && snlTapOut ? '<button id="snl-tapout" class="snl-btn-danger" style="margin-top:8px">Tap Out</button>' : ''}
+        ${isEndurance ? '<button id="snl-came" class="snl-btn-danger" style="margin-top:8px">💦 I came</button>' : ''}
         ${isSolo && snlAmbient ? '<div class="snl-amb-row"><label>Ambient <span id="snl-amb-pct">0%</span></label><input type="range" id="snl-amb-slider" min="0" max="100" value="0" class="snl-slider"></div>' : ''}
         ${snlPowerups ? `<div class="snl-forfeit-log" id="snl-powerup-log">
           <div class="snl-forfeit-log-title">Powerup Log</div>
@@ -349,6 +381,7 @@ function renderClimber(root) {
   let bannerInt = null;
   let vibeOnExpire = null;   // set by startSliderCountdown; skip fast-forwards to this
   let vibeSkipHandler = null; // set by waits that don't go through the slider countdown
+  let drivePattern = 'wave';  // pattern field my slider's CTRLs carry for the current drive
   let vibeDriveTargets = null; // roles whose vibe MY slider currently drives (null = the
                                // lone active victim, for the snake-driver default)
   let forkFallbackTimer = null; // auto-resolves a fork-reveal wait if the partner vanishes
@@ -359,11 +392,13 @@ function renderClimber(root) {
   // banner or countdown (the "timer ended but it kept going" bug). Every stop path closes
   // the window; the expiry is a backstop. Infinity = untimed (Finale, Watched mode).
   let vibeWindowUntil = 0;
+  let vibeEndsAt = 0; // when the timed vibe itself should end (window adds slack for lag)
   let persistentWindow = false; // untimed control (Finale/Watched) that outlives ordinary stops
   let victimFallbackTimer = null;
   function openVibeWindow(secs) {
     if (secs == null) persistentWindow = true;
     vibeWindowUntil = secs == null ? Infinity : performance.now() + (secs + 6) * 1000;
+    vibeEndsAt = secs == null ? Infinity : performance.now() + secs * 1000;
   }
   // A plain close falls back to the untimed window if one is active, so the Finale
   // winner's Stop/Start and the Watched controller's ambient slider keep working.
@@ -372,8 +407,13 @@ function renderClimber(root) {
     clearTimeout(victimFallbackTimer);
     if (force) persistentWindow = false;
     vibeWindowUntil = persistentWindow ? Infinity : 0;
+    vibeEndsAt = persistentWindow ? Infinity : 0;
   }
   const vibeWindowOpen = () => performance.now() < vibeWindowUntil;
+  // Stops for a specific player (ladder/fork/Finale drivers address each victim) are
+  // relayed to everyone — only the addressed player may act on them. Untargeted stops
+  // (snake driver, faller's skip, Watched controller) are for everyone involved.
+  const stopIsForMe = ev => !ev?.detail?.target || ev.detail.target === role;
 
   // Stop my device and clear every vibe UI element, whatever flow started it.
   function hardLocalVibeStop(force = false) {
@@ -382,6 +422,7 @@ function renderClimber(root) {
     haptics.setWaveVibeMode(false); // don't leak wave patterns into the next/results vibe
     mirrorVibeActive = false;
     vibeDriveTargets = null;
+    drivePattern = 'wave';
     clearInterval(vibeInt);
     vibeRow.style.display = 'none';
     stopVibeBanner();
@@ -392,13 +433,14 @@ function renderClimber(root) {
   function startVibeBanner(secs, label) {
     bannerLbl.textContent = label;
     bannerEl.style.display = 'flex';
+    const endAt = performance.now() + secs * 1000;
     let rem = secs;
     const total = secs;
     bannerTime.textContent = `${rem}s`;
     bannerFill.style.width = '100%';
     clearInterval(bannerInt);
     bannerInt = setInterval(() => {
-      rem = Math.max(0, rem - 1);
+      rem = Math.max(0, Math.ceil((endAt - performance.now()) / 1000));
       bannerTime.textContent = rem > 0 ? `${rem}s` : '0s';
       bannerFill.style.width = `${(rem / total) * 100}%`;
       if (rem <= 0) { clearInterval(bannerInt); bannerEl.style.display = 'none'; }
@@ -460,15 +502,29 @@ function renderClimber(root) {
     const label = POWERUP_INFO[id]?.label || id;
     const targetsOther = ['greased_rung', 'swap', 'hijack'].includes(id);
     const t = targetsOther ? (targetRole || roles.find(rr => rr !== byRole) || byRole) : null;
-    powerupLog.unshift({ r: byRole, text: t ? `${label} → ${name(t)}` : label });
+    // Swap and Antivenom take effect the moment they're logged; the rest show "armed"
+    // until markPuDone() is called where their effect actually happens.
+    powerupLog.unshift({ r: byRole, id, text: t ? `${label} → ${name(t)}` : label, done: ['swap', 'antivenom'].includes(id) });
     paintPowerupLog();
+  }
+  // Marks the oldest still-armed `puId` played by `byRole` as done, here and (when
+  // `share`) on every other client — so the log shows the same ticks for everyone.
+  function markPuDone(byRole, puId, share = false) {
+    for (let i = powerupLog.length - 1; i >= 0; i--) {
+      const e = powerupLog[i];
+      if (e.r === byRole && e.id === puId && !e.done) { e.done = true; break; }
+    }
+    paintPowerupLog();
+    if (share) socket.send({ type: MSG.SNL_PU_DONE, byRole, puId });
   }
   function paintPowerupLog() {
     if (!puLogListEl) return;
     puLogListEl.innerHTML = powerupLog.length
       ? powerupLog.map(p => `<div class="snl-log-entry">
           <div class="snl-log-head"><span class="snl-log-name">${name(p.r)}</span></div>
-          <div class="snl-log-text">${p.text}</div>
+          <div class="snl-log-text">${p.text} ${p.done
+            ? '<span style="color:#16a34a;font-weight:700">✓ done</span>'
+            : '<span style="color:#9ca3af">⏳ armed</span>'}</div>
         </div>`).join('')
       : '<div class="snl-log-empty">No powerups played yet</div>';
   }
@@ -484,8 +540,11 @@ function renderClimber(root) {
     if (mirrorNext) badges.push('🪩 Mirror armed');
     if (loadedDie !== null) badges.push(`🎲 Loaded Die: ${loadedDie}`);
     if (extraRoll) badges.push('⏩ Double Move pending');
+    if (mirrorHolders.has(role)) badges.push('🪞 You mirror the next forfeit someone else takes');
+    if (strokeUntil) badges.push(`✋ Stroke until your next ${strokeUntil}`);
+    if (!strokeUntil && performance.now() < strokeDoneUntil) badges.push('✅ You can stop stroking');
+    if (skipTurns) badges.push(`🏳 Skipping next ${skipTurns > 1 ? `${skipTurns} turns` : 'turn'}`);
     if (greased[role]) badges.push('🪤 Your next ladder is greased');
-    if (hijackFor[role]) badges.push(`🎛 ${name(hijackFor[role])} drives your next vibe`);
     activePuEl.style.display = badges.length ? 'flex' : 'none';
     activePuEl.innerHTML = badges.map(b => `<span class="snl-pu-badge">${b}</span>`).join('');
   }
@@ -495,6 +554,17 @@ function renderClimber(root) {
     const sl = root.querySelector('#snl-amb-slider');
     const pc = root.querySelector('#snl-amb-pct');
     sl?.addEventListener('input', () => { pc.textContent = `${sl.value}%`; haptics.pulse(sl.value / 100, 500); });
+  }
+  if (isEndurance) {
+    root.querySelector('#snl-came')?.addEventListener('click', ev => {
+      if (gameOver || cameRoles.has(role)) return;
+      if (!window.confirm('Confirm you came? Everyone will see it.')) return;
+      ev.currentTarget.disabled = true;
+      ev.currentTarget.textContent = '💦 Came';
+      socket.send({ type: MSG.SNL_ENDURANCE_OUT, role });
+      setStatus('💦 You came — keep climbing.');
+      markCame(role);
+    });
   }
   if (isSolo && snlTapOut) {
     root.querySelector('#snl-tapout')?.addEventListener('click', () => {
@@ -525,7 +595,7 @@ function renderClimber(root) {
     });
   }
   function hideModal()   { modalEl.innerHTML = ''; modalEl.style.display = 'none'; }
-  function repaintBoard(){ renderBoard(bw, board, pos); }
+  function repaintBoard(){ renderBoard(bw, board, pos, snlVibeScale); }
 
   function paintHand() {
     const h = hands[role] || [];
@@ -533,7 +603,10 @@ function renderClimber(root) {
       ? h.map((id, i) => `<button class="snl-powerup-btn" data-i="${i}" title="${POWERUP_INFO[id]?.desc||''}">${POWERUP_INFO[id]?.label||id}</button>`).join('')
       : '<div class="snl-hand-empty">No powerups</div>';
     handEl.querySelectorAll('.snl-powerup-btn').forEach(b => {
-      b.addEventListener('click', () => { if (isMyTurn()) playPowerup(+b.dataset.i); });
+      b.addEventListener('click', () => {
+        if (h[+b.dataset.i] === 'antivenom') { setStatus('Antivenom works by itself — it blocks the next snake you land on.'); return; }
+        if (isMyTurn()) playPowerup(+b.dataset.i);
+      });
     });
   }
 
@@ -554,19 +627,45 @@ function renderClimber(root) {
     // Snake driving leaves vibeDriveTargets null and drives the lone active victim;
     // ladder/fork driving sets it explicitly (possibly several victims). pattern:'wave'
     // makes every in-game vibe use randomly-cycling wave patterns on the victim's device.
+    // A shared (mirrored) vibe keeps its one shared pattern on every device and the slider
+    // only moves the intensity — see startSharedVibe.
     const targets = vibeDriveTargets || [activeRole()];
-    targets.forEach(t => socket.send({ type: MSG.SNL_VIBE_CTRL, intensity, pattern: 'wave', target: t }));
+    const pattern = drivePattern;
+    targets.forEach(t => socket.send({ type: MSG.SNL_VIBE_CTRL, intensity, pattern, target: t }));
     if (mirrorVibeActive) haptics.setForfeitIntensity(intensity);
   });
 
+  // ── shared vibes ── Mirror (snake) and mutual betrayal put the same vibe on two
+  // players with one control. Each device used to run its own randomly-cycling wave
+  // pattern from whatever intensity it was last left at, so the two players felt
+  // different things and the slider didn't match either of them until it was dragged.
+  // Shared vibes now start everyone at the slider's 50% and run ONE pattern on every
+  // device: the pattern owner's chosen mode + tempo, seeded from the game seed and the
+  // synced turn number so even 'random' makes the same moves for both players.
+  // SHARED_PATTERN (null) in a CTRL means "intensity only — keep the shared pattern";
+  // the server turns it into no pattern field, so receivers leave their mode alone.
+  const SHARED_PATTERN = null;
+  const SHARED_START = 0.5;
+  function startSharedVibe(secs, patternOwner) {
+    openVibeWindow(secs);
+    haptics.setForfeitIntensity(SHARED_START);
+    haptics.startForfeitVibe(secs);
+    const mode  = state.vibeModes?.[patternOwner] || 'random';
+    const tempo = state.vibeTempo?.[patternOwner] || 1;
+    haptics.setSharedPattern(mode, (seed ^ Math.imul(turnIndex + 1, 0x85ebca6b)) >>> 0, tempo);
+  }
+
   function startSliderCountdown(secs, onExpire) {
     clearInterval(vibeInt);
+    // Wall-clock deadline: a throttled background tab ticks slowly, and counting ticks
+    // used to stretch the drive (and the victim's vibe) well past the advertised time.
+    const endAt = performance.now() + secs * 1000;
     let rem = secs;
     vibeRow.style.display = 'block';
     vibeTimerEl.textContent = `${rem}s`;
     vibeOnExpire = onExpire;
     vibeInt = setInterval(() => {
-      rem = Math.max(0, rem - 1);
+      rem = Math.max(0, Math.ceil((endAt - performance.now()) / 1000));
       vibeTimerEl.textContent = rem > 0 ? `${rem}s` : '—';
       if (rem <= 0) {
         clearInterval(vibeInt);
@@ -585,22 +684,96 @@ function renderClimber(root) {
     const text = escapeHtml(resolveForfeitText(card, seed, cardIdx));
     logForfeit(roleLabel, card.tier, card.category, text);
     const isRecipient = roleLabel === role;
-    showModal(`<div class="snl-forfeit-card">
+    const voteKey = cardRedrawOn && card.ai ? `card:${cardIdx}` : null;
+    showModal(`<div class="snl-forfeit-card"${voteKey ? ` data-vote="${voteKey}"` : ''}>
       <div class="snl-forfeit-cat">${card.category}</div>
       <div class="snl-forfeit-tier">Tier ${card.tier}</div>
       <div class="snl-forfeit-text">${text}</div>
       ${!isRecipient ? `<div style="font-size:.78em;color:#6b7280">${name(roleLabel)} takes this.</div>` : ''}
       <button id="snl-fack" class="snl-btn-${isRecipient ? 'primary' : 'secondary'}">${isRecipient ? "I'll do it ✓" : 'Got it'}</button>
+      ${voteKey ? redrawButtonHtml(voteKey) : ''}
     </div>`);
     modalEl.querySelector('#snl-fack').addEventListener('click', () => {
       hideModal();
       if (isRecipient) onDone();
     });
+    if (voteKey) {
+      redrawHandlers.set(voteKey, () => {
+        discardedPos.add(cardIdx % forfeitDeck.length);
+        logForfeit(roleLabel, '–', 'redraw', `🔄 Everyone voted to redraw — discarded: <s>${text}</s>`);
+        if (modalEl.querySelector(`[data-vote="${voteKey}"]`)) hideModal();
+        // Mirror-card holders this card used up get their mirror back, so the replacement
+        // is mirrored instead (every client does this, keeping mirrorHolders in sync).
+        for (const h of mirroredBy.get(cardIdx) || []) mirrorHolders.add(h);
+        mirroredBy.delete(cardIdx);
+        paintActivePowerups();
+        // The drawer draws the replacement; it reaches everyone else as a normal draw. If
+        // their Mirror powerup sent this card on, it re-arms so the new card goes on too.
+        if (isRecipient && !gameOver) doForfeitTile(null, mirrorAssigned.delete(cardIdx));
+      });
+      wireRedrawButton(voteKey);
+    }
+  }
+
+  // ── redraw voting ──
+  function redrawNeeded() { return roles.filter(r => !departedRoles.has(r)); }
+  function redrawButtonHtml(key) {
+    return `<button id="snl-redraw" class="snl-btn-secondary" data-key="${key}" style="margin-top:4px">🔄 Redraw</button>
+      <div id="snl-redraw-status" style="font-size:.75em;color:#6b7280">${redrawStatusText(key)}</div>`;
+  }
+  function redrawStatusText(key) {
+    const v = redrawVotes.get(key) || new Set();
+    if (!v.size) return 'Discard &amp; draw another if everyone votes Redraw.';
+    const waiting = redrawNeeded().filter(r => !v.has(r)).map(r => escapeHtml(name(r)));
+    return `Redraw votes: ${v.size}/${redrawNeeded().length}${waiting.length ? ` — waiting for ${waiting.join(' &amp; ')}` : ''}`;
+  }
+  function wireRedrawButton(key) {
+    const btn = modalEl.querySelector('#snl-redraw');
+    if (!btn) return;
+    if (redrawVotes.get(key)?.has(role)) { btn.disabled = true; btn.textContent = '🔄 Voted'; }
+    btn.addEventListener('click', () => {
+      btn.disabled = true; btn.textContent = '🔄 Voted';
+      socket.send({ type: MSG.SNL_REDRAW_VOTE, key });
+      addRedrawVote(key, role);
+    });
+  }
+  function addRedrawVote(key, r) {
+    if (redrawDone.has(key)) return;
+    if (!redrawVotes.has(key)) redrawVotes.set(key, new Set());
+    redrawVotes.get(key).add(r);
+    const statusEl = modalEl.querySelector('#snl-redraw-status');
+    if (statusEl && modalEl.querySelector('#snl-redraw')?.dataset.key === key) statusEl.innerHTML = redrawStatusText(key);
+    if (r !== role) setStatus(`🔄 ${name(r)} voted to redraw.`);
+    checkRedraw(key);
+  }
+  function checkRedraw(key) {
+    const v = redrawVotes.get(key);
+    if (!v || redrawDone.has(key) || !redrawNeeded().every(r => v.has(r))) return;
+    const fn = redrawHandlers.get(key);
+    if (!fn) return; // this client hasn't seen the card yet — runs once it registers
+    redrawDone.add(key);
+    redrawHandlers.delete(key);
+    fn();
   }
 
   // ── draw forfeit ──
-  function drawForfeit() {
-    const idx = forfeitIdx++;
+  // forcedPos (test menu): skip ahead to the next draw index that lands on that deck card,
+  // so every client still resolves it the normal way from the shared index.
+  let ownDraws = 0;
+  function drawForfeit(forcedPos = null) {
+    if (forcedPos === null) {
+      const w = warmStart(forfeitDeck, seed, state.myName, ownDraws);
+      if (w >= 0) forcedPos = w;
+      ownDraws++; // a hand-picked test card doesn't use up one of the early draws
+    }
+    if (forcedPos !== null && discardedPos.has(forcedPos)) forcedPos = null;
+    let idx = forfeitIdx;
+    if (forcedPos !== null && forcedPos < forfeitDeck.length) {
+      while (idx % forfeitDeck.length !== forcedPos) idx++;
+    } else if (discardedPos.size < forfeitDeck.length) {
+      while (discardedPos.has(idx % forfeitDeck.length)) idx++;
+    }
+    forfeitIdx = idx + 1;
     return { card: forfeitDeck[idx % forfeitDeck.length] || forfeitDeck[0], idx };
   }
 
@@ -614,13 +787,29 @@ function renderClimber(root) {
   }
 
   // ── powerup ──
-  function playPowerup(idx) {
+  function playPowerup(idx, target = null) {
     const id = hands[role][idx];
     if (!id) return;
+    // With 3 players, powerups aimed at "an opponent" ask which one (they used to always
+    // hit whoever joined first).
+    const others = roles.filter(r => r !== role && !departedRoles.has(r));
+    if (!target && ['greased_rung', 'swap', 'hijack'].includes(id) && others.length > 1) {
+      showModal(`<div class="snl-forfeit-card">
+        <div class="snl-forfeit-tier">${POWERUP_INFO[id]?.label || id}</div>
+        <div class="snl-forfeit-text">Who on?</div>
+        <div style="display:flex;gap:8px;justify-content:center;margin-top:10px">
+          ${others.map(r => `<button class="snl-btn-primary snl-pu-target" data-r="${r}">${escapeHtml(name(r))}</button>`).join('')}
+          <button class="snl-btn-secondary" id="snl-pu-cancel">Cancel</button>
+        </div></div>`);
+      modalEl.querySelectorAll('.snl-pu-target').forEach(b => b.addEventListener('click', () => { hideModal(); playPowerup(idx, b.dataset.r); }));
+      modalEl.querySelector('#snl-pu-cancel').addEventListener('click', hideModal);
+      return;
+    }
+    if (!target && ['greased_rung', 'swap', 'hijack'].includes(id)) target = others[0] || null;
     hands[role].splice(idx, 1);
-    socket.send({ type: MSG.SNL_POWERUP, puId: id });
-    applyPowerup(id, role, null);
-    logPowerupPlay(role, id, null);
+    socket.send({ type: MSG.SNL_POWERUP, puId: id, target });
+    applyPowerup(id, role, target);
+    logPowerupPlay(role, id, target);
     paintHand();
   }
 
@@ -631,7 +820,7 @@ function renderClimber(root) {
         if (byRole === role) showDiePicker(v => { loadedDie = v; setStatus(`Loaded Die: will roll ${v}.`); paintActivePowerups(); });
         break;
       case 'greased_rung':
-        greased[t] = true;
+        greased[t] = byRole; // who greased it, so the right log entry gets ticked
         if (byRole === role) setStatus(`Greased rung on ${name(t)}!`);
         break;
       case 'swap':
@@ -642,10 +831,15 @@ function renderClimber(root) {
       case 'double_move':
         if (byRole === role) { extraRoll = true; setStatus('Double Move — take another roll!'); paintTurnInd(); }
         break;
-      case 'hijack':
-        hijackFor[t] = byRole;
-        if (byRole === role) setStatus(`Hijacked ${name(t)}'s next snake!`);
+      case 'hijack': {
+        // A held claim: only the player who played it can take over t's vibe, whenever
+        // they like, for a random time of up to 2 minutes (rolled when it's used).
+        const id = 100000 + (hijackSeq++) * 3 + (ROLE_IDX[t] ?? 0);
+        claims.push({ id, victim: t, holder: byRole, kind: 'hijack', secs: null });
+        paintClaims();
+        if (byRole === role) setStatus(`Hijack ready — take over ${name(t)}'s vibe whenever you like.`);
         break;
+      }
       case 'deflect':
         if (byRole === role) { deflect = true; setStatus('Deflect armed — bounces your next snake.'); }
         break;
@@ -665,19 +859,248 @@ function renderClimber(root) {
     modalEl.querySelectorAll('.snl-die-pick').forEach(b => b.addEventListener('click', () => { hideModal(); cb(+b.dataset.v); }));
   }
 
-  // ── turn advance ──
-  function advanceTurn() {
-    if (skipNext && roles[(activeIdx + 1) % roles.length] === role) {
-      skipNext = false;
-      activeIdx++;
-      setStatus('You skip this turn (Surrender).');
-      advanceTurn();
-      return;
+  // ── claimable vibe cards ── Every client records the card when it's drawn (all clients
+  // see every draw), so every OTHER player gets a Claim button they can press at any point
+  // in the game. Claiming puts the claimer on a slider driving the victim's vibe; the
+  // victim's own timer ends it, so no stop message can cut short some other wait.
+  const ROLE_IDX = { host: 0, guest: 1, guest2: 2 };
+  // Every client runs this for every card drawn/assigned, in the same order, so the
+  // mirror-holder set and the claims list stay identical everywhere.
+  function noteCardDrawn(card, idx, victim) {
+    if (!card) return;
+    // Anyone else holding a "mirror the next forfeit" card takes this card too.
+    for (const h of [...mirrorHolders]) {
+      if (h === victim) continue;
+      mirrorHolders.delete(h);
+      if (!mirroredBy.has(idx)) mirroredBy.set(idx, []);
+      mirroredBy.get(idx).push(h);
+      logForfeit(h, card.tier, 'mirror', `🪞 Mirrored: ${escapeHtml(resolveForfeitText(card, seed, idx))}`);
+      registerCard(card, idx, h);
+      if (h === role) queueMirroredCard(card, idx, victim);
     }
+    registerCard(card, idx, victim);
+    paintActivePowerups();
+  }
+  function registerCard(card, idx, victim) {
+    if (card.effect === 'mirror_next' && roles.length > 1 && roles.includes(victim)) mirrorHolders.add(victim);
+    registerClaim(card, idx, victim);
+  }
+  // My mirror card fired: take the same card once whatever modal is up has been closed.
+  function queueMirroredCard(card, idx, fromRole) {
+    const show = () => {
+      if (gameOver || redrawDone.has(`card:${idx}`)) return; // voted away — the new card is mirrored instead
+      if (modalEl.style.display !== 'none') { setTimeout(show, 400); return; }
+      showModal(`<div class="snl-forfeit-card">
+        <div class="snl-forfeit-cat">🪞 Mirror card</div>
+        <div class="snl-forfeit-tier">You take ${escapeHtml(name(fromRole))}'s forfeit too</div>
+        <div class="snl-forfeit-text">${escapeHtml(resolveForfeitText(card, seed, idx))}</div>
+        <button id="snl-fmir-ok" class="snl-btn-primary">Accept ✓</button>
+      </div>`);
+      modalEl.querySelector('#snl-fmir-ok').addEventListener('click', () => { hideModal(); applyCardEffect(card, () => {}, false, idx); });
+    };
+    setTimeout(show, 0);
+  }
+  function registerClaim(card, idx, victim) {
+    if (!card?.claimable || isSolo || isWatched || !roles.includes(victim)) return;
+    const id = idx * 3 + (ROLE_IDX[victim] ?? 0);
+    if (claims.some(cl => cl.id === id)) return;
+    claims.push({ id, victim, secs: claimMinutes(card, seed, idx) * 60 });
+    paintClaims();
+  }
+  function dropClaim(id) {
+    const i = claims.findIndex(cl => cl.id === id);
+    if (i >= 0) { claims.splice(i, 1); paintClaims(); }
+  }
+  function paintClaims() {
+    const el = root.querySelector('#snl-claims');
+    if (!el) return;
+    const usable  = claims.filter(cl => cl.victim !== role && (!cl.holder || cl.holder === role) && !departedRoles.has(cl.victim));
+    const against = claims.filter(cl => cl.victim === role).length;
+    if (!usable.length && !against) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="snl-forfeit-log-title">Vibe claims</div>`
+      + usable.map(cl => `<button class="snl-btn-secondary snl-claim-btn" data-id="${cl.id}" ${gameOver ? 'disabled' : ''}>${cl.kind === 'hijack'
+          ? `🎛 Hijack ${escapeHtml(name(cl.victim))}'s vibe (up to 2 min)`
+          : `⚡ Claim ${escapeHtml(name(cl.victim))}'s ${cl.secs / 60}-min vibe`}</button>`).join('')
+      + (against ? `<div class="snl-hand-empty">${against} vibe claim${against > 1 ? 's' : ''} held against you</div>` : '');
+    el.querySelectorAll('.snl-claim-btn').forEach(b => b.addEventListener('click', () => claimVibe(+b.dataset.id)));
+  }
+  function claimVibe(id) {
+    const cl = claims.find(x => x.id === id);
+    if (!cl) return;
+    if (gameOver) { setStatus('The game is over — vibe claims have expired.'); return; }
+    if (vibeOnExpire || vibeRow.style.display !== 'none') { setStatus('Finish the vibe you are driving first.'); return; }
+    dropClaim(id);
+    // Hijack: random 10s–2min, rolled now. Vibe card: the minutes its text showed.
+    if (cl.kind === 'hijack') {
+      cl.secs = 10 + Math.floor(Math.random() * 111);
+      markPuDone(role, 'hijack', true);
+    }
+    const startedAt = performance.now();
+    vibeDriveTargets = [cl.victim];
+    drivePattern = 'wave';
+    vibeSlider.value = 50; vibePctEl.textContent = '50%';
+    socket.send({ type: MSG.SNL_VIBE_START, secs: cl.secs, target: cl.victim, victim: true, driver: role, claimId: id });
+    socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: 0.5, pattern: 'wave', target: cl.victim });
+    startVibeBanner(cl.secs, cl.kind === 'hijack'
+      ? `🎛 Hijack! You're driving ${name(cl.victim)}'s vibe`
+      : `⚡ You claimed ${name(cl.victim)}'s vibe card — you're driving`);
+    setStatus(`${cl.kind === 'hijack' ? 'Hijacked' : 'Claimed'} ${name(cl.victim)}'s vibe — ${cl.secs}s.`);
+    startSliderCountdown(cl.secs, () => {
+      // Cut short (Skip / hard stop): tell the victim. At the natural end their own timer stops it.
+      if (performance.now() - startedAt < (cl.secs - 1) * 1000) socket.send({ type: MSG.SNL_VIBE_STOP, target: cl.victim });
+      vibeDriveTargets = null;
+      stopVibeBanner();
+    });
+  }
+
+  // ── turn advance ──
+  let turnNote = null; // a result to keep showing alongside the next "X's turn" status
+  function advanceTurn() {
     activeIdx++;
     extraRoll = false;
     paintTurnInd();
-    setStatus(isMyTurn() ? 'Your turn — roll!' : `${name(activeRole())}'s turn.`);
+    // Surrender skip: pass my turn straight on. Sending a normal final MOVE_DONE (same
+    // tile) is what moves every other client's turn pointer, so no server change needed.
+    if (isMyTurn() && skipTurns > 0 && !gameOver) {
+      skipTurns--;
+      if (roles.length > 1) {
+        setStatus(`Surrender — you skip this turn${skipTurns ? ` (${skipTurns} more to skip)` : ''}.`);
+        socket.send({ type: MSG.SNL_MOVE_DONE, tile: pos[role], final: true });
+        advanceTurn();
+        return;
+      }
+    }
+    const turnMsg = isMyTurn() ? 'Your turn — roll!' : `${name(activeRole())}'s turn.`;
+    // Keep what just happened on screen (e.g. "Antivenom blocked the snake!") — the turn
+    // change used to overwrite it instantly, so the player never saw why.
+    setStatus(turnNote ? `${turnNote} ${turnMsg}` : turnMsg);
+    turnNote = null;
+  }
+
+  // ── surrender cards ── applied once the recipient accepts the card, then `done` runs
+  // (the active player's afterResolution, or nothing for a Mirror-assigned card).
+  //   T1 Skip your next roll · T2 Drop back 5 OR discard a powerup · T3 Lose two turns
+  //   and hand a powerup to your opponent (the trailing player in 3P).
+  function dropBack(tiles) {
+    pos[role] = Math.max(1, pos[role] - tiles);
+    repaintBoard();
+    socket.send({ type: MSG.SNL_MOVE_DONE, tile: pos[role], final: false });
+  }
+  // "Stroke until your next snake/ladder" ends the moment I land on one.
+  function clearStroke(kind) {
+    if (strokeUntil !== kind) return;
+    strokeUntil = null;
+    strokeDoneUntil = performance.now() + 8000;
+    paintActivePowerups();
+    setTimeout(paintActivePowerups, 8100);
+  }
+
+  // Card effects the game applies once the recipient accepts the card. `isActive` is false
+  // for a Mirror-assigned card taken during someone else's turn.
+  function applyCardEffect(card, done, isActive, idx = 0) {
+    if (card.effect === 'edge_count') {
+      const total = card.count || cardRoll(card, seed, idx);
+      let count = 0;
+      const paint = () => {
+        showModal(`<div class="snl-forfeit-card">
+          <div class="snl-forfeit-cat">🌀 Edge</div>
+          <div class="snl-forfeit-tier">${count} / ${total}</div>
+          <div class="snl-forfeit-text">Tap after each edge — everyone sees your count.</div>
+          <button id="snl-edge-plus" class="snl-btn-primary">+1 Edge</button>
+        </div>`);
+        modalEl.querySelector('#snl-edge-plus').addEventListener('click', () => {
+          count++;
+          socket.send({ type: MSG.SNL_EDGE_COUNT, count, total });
+          if (count >= total) { hideModal(); setStatus(`🌀 Edged ${total}× — done.`); done(); }
+          else paint();
+        });
+      };
+      socket.send({ type: MSG.SNL_EDGE_COUNT, count: 0, total });
+      paint();
+      return;
+    }
+    if (card.effect === 'stroke_snake' || card.effect === 'stroke_ladder') {
+      strokeUntil = card.effect === 'stroke_snake' ? 'snake' : 'ladder';
+      paintActivePowerups();
+      done();
+      return;
+    }
+    if (card.effect === 'to_next_snake') {
+      const head = Object.keys(snakes).map(Number).filter(h => h > pos[role]).sort((a, b) => a - b)[0];
+      if (!head) { setStatus('No snake ahead of you — lucky.'); done(); return; }
+      if (isActive) {
+        // A real landing on that snake: antivenom/deflect apply, the snake vibe runs, and
+        // the turn ends through the normal snake flow.
+        setStatus(`Forfeit — off to the snake on ${head}!`);
+        resolveLanding(head);
+        return;
+      }
+      // Mirror-assigned on someone else's turn: slide down it, but no vibe — a snake vibe
+      // needs its own turn to run without clashing with the active player's.
+      clearStroke('snake');
+      pos[role] = snakes[head];
+      repaintBoard();
+      socket.send({ type: MSG.SNL_MOVE_DONE, tile: pos[role], final: false });
+      setStatus(`Forfeit — slid down the snake on ${head} to ${pos[role]}.`);
+      done();
+      return;
+    }
+    applySurrender(card, done);
+  }
+
+  function applySurrender(card, done) {
+    if (card.category !== 'surrender') { done(); return; }
+    const hand = hands[role] || [];
+    const handButtons = cls => hand.map((id, i) =>
+      `<button class="snl-btn-secondary ${cls}" data-i="${i}">${POWERUP_INFO[id]?.label || id}</button>`).join('');
+    if (card.tier === 1) {
+      skipTurns += 1;
+      setStatus('Surrender — your next turn is skipped.');
+      paintActivePowerups();
+      done();
+      return;
+    }
+    if (card.tier === 2) {
+      if (!hand.length) { dropBack(5); setStatus('Surrender — dropped back 5 tiles.'); done(); return; }
+      showModal(`<div class="snl-forfeit-card">
+        <div class="snl-forfeit-tier">🏳 Surrender</div>
+        <div class="snl-forfeit-text">Drop back 5 tiles, or discard a powerup:</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:8px">
+          <button class="snl-btn-primary" id="snl-sur-drop">Drop back 5</button>
+          ${handButtons('snl-sur-disc')}
+        </div></div>`);
+      modalEl.querySelector('#snl-sur-drop').addEventListener('click', () => {
+        hideModal(); dropBack(5); setStatus('Surrender — dropped back 5 tiles.'); done();
+      });
+      modalEl.querySelectorAll('.snl-sur-disc').forEach(b => b.addEventListener('click', () => {
+        const [id] = hand.splice(+b.dataset.i, 1);
+        paintHand(); hideModal();
+        setStatus(`Surrender — discarded ${POWERUP_INFO[id]?.label || id}.`);
+        done();
+      }));
+      return;
+    }
+    // Tier 3
+    skipTurns += 2;
+    paintActivePowerups();
+    const to = autoTarget(role);
+    if (!hand.length || isSolo || isWatched || !roles.includes(to)) {
+      setStatus('Surrender — you lose your next two turns.');
+      done();
+      return;
+    }
+    showModal(`<div class="snl-forfeit-card">
+      <div class="snl-forfeit-tier">🏳 Surrender</div>
+      <div class="snl-forfeit-text">You lose your next two turns. Pick a powerup to hand to ${name(to)}:</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:8px">${handButtons('snl-sur-give')}</div>
+    </div>`);
+    modalEl.querySelectorAll('.snl-sur-give').forEach(b => b.addEventListener('click', () => {
+      const [id] = hand.splice(+b.dataset.i, 1);
+      paintHand(); hideModal();
+      socket.send({ type: MSG.SNL_POWERUP, puId: id, target: to, give: true });
+      setStatus(`Surrender — gave ${POWERUP_INFO[id]?.label || id} to ${name(to)}; you lose two turns.`);
+      done();
+    }));
   }
 
   // ── after resolution ── only called on ACTIVE PLAYER's client ──
@@ -687,7 +1110,6 @@ function renderClimber(root) {
     paintActivePowerups();
 
     // Surrender "drop 5" pending
-    if (dropPending) { dropPending = false; pos[r] = Math.max(1, pos[r] - 5); repaintBoard(); setStatus('Dropped back 5 tiles.'); }
 
     // Check win
     if (pos[r] >= n) { triggerWin(); return; }
@@ -697,7 +1119,7 @@ function renderClimber(root) {
     socket.send({ type: MSG.SNL_MOVE_DONE, tile: pos[r], final: true, extra: extraRoll });
 
     // Extra roll (double move)?
-    if (extraRoll) { extraRoll = false; rollBtn.disabled = false; setStatus('Double Move — roll again!'); return; }
+    if (extraRoll) { extraRoll = false; doubleMoveArmed = true; rollBtn.disabled = false; setStatus('Double Move — roll again!'); return; }
 
     advanceTurn();
   }
@@ -754,6 +1176,11 @@ function renderClimber(root) {
         if (finActive) sendCtrl();
       });
     });
+    // A hard stop (from anyone) disarms the controls; otherwise the winner's next slider or
+    // pattern tweak re-armed every loser's vibe for the full safety cap right after it.
+    const onFinPanic = () => { finActive = false; };
+    window.addEventListener('vibe-panic', onFinPanic);
+    window.addEventListener('hashchange', () => window.removeEventListener('vibe-panic', onFinPanic), { once: true });
     modalEl.querySelector('#snl-fin-start').addEventListener('click', () => { finActive = true; sendCtrl(); });
     modalEl.querySelector('#snl-fin-stop').addEventListener('click', () => { finActive = false; sendStop(); });
     modalEl.querySelector('#snl-fin-finish').addEventListener('click', () => {
@@ -768,52 +1195,66 @@ function renderClimber(root) {
     });
   }
 
-  // Call whenever I personally take a forfeit card; no-op unless Endurance mode is active.
-  function noteMyForfeitTaken() {
-    if (!isEndurance || gameOver || outRoles.has(role)) return;
-    myForfeitsTaken++;
-    if (myForfeitsTaken >= ENDURANCE_FORFEIT_CAP) {
-      outRoles.add(role);
-      socket.send({ type: MSG.SNL_ENDURANCE_OUT, role });
-      checkEnduranceEnd();
+  function markCame(r) {
+    if (!roles.includes(r) || cameRoles.has(r)) return;
+    cameRoles.add(r);
+    logForfeit(r, '–', 'endurance', '💦 Came');
+    if (r !== role && !gameOver) setStatus(`💦 ${name(r)} came.`);
+    checkAllCame();
+  }
+  function checkAllCame() {
+    if (gameOver || !roles.every(r => cameRoles.has(r))) return;
+    showJointForfeit();
+  }
+  function showJointForfeit() {
+    const { text, tpl, keepPlaying } = pickJointForfeit(seed, roles, name, jointAttempt, jointDiscarded);
+    const forfeit = escapeHtml(text);
+    const voteKey = jointRedrawOn ? `joint:${jointAttempt}` : null;
+    if (voteKey) {
+      redrawHandlers.set(voteKey, () => {
+        jointDiscarded.push(tpl);
+        jointAttempt++;
+        logForfeit(role, '–', 'redraw', `🔄 Joint forfeit redrawn — discarded: <s>${forfeit}</s>`);
+        if (modalEl.querySelector(`[data-vote="${voteKey}"]`)) hideModal();
+        showJointForfeit();
+      });
     }
-  }
-
-  function checkEnduranceEnd() {
-    if (gameOver || outRoles.size < roles.length - 1) return;
-    const survivor = roles.find(r => !outRoles.has(r));
-    if (survivor === role) triggerEnduranceWin();
-    else triggerEnduranceLoss();
-  }
-
-  function triggerEnduranceWin() {
+    const redrawHtml = voteKey ? redrawButtonHtml(voteKey) : '';
+    const voteAttr = voteKey ? ` data-vote="${voteKey}"` : '';
+    if (keepPlaying) {
+      // Play carries on, so don't stomp whatever card/choice is on screen right now —
+      // show this once it's been dealt with. The game ends the normal way (summit/Finale).
+      setStatus('💦 Everyone came — no cleanup, keep climbing!');
+      const show = () => {
+        if (gameOver || (voteKey && redrawDone.has(voteKey))) return;
+        if (modalEl.style.display !== 'none') { setTimeout(show, 400); return; }
+        showModal(`<div class="snl-forfeit-card"${voteAttr}>
+          <div class="snl-forfeit-tier">💦 ${roles.length > 2 ? 'Everyone' : 'Both of you'} came</div>
+          <div class="snl-forfeit-text" style="font-weight:700">${forfeit}</div>
+          <button id="snl-came-on" class="snl-btn-primary" style="margin-top:14px">Keep playing</button>
+          ${redrawHtml}
+        </div>`);
+        modalEl.querySelector('#snl-came-on')?.addEventListener('click', hideModal);
+        if (voteKey) wireRedrawButton(voteKey);
+      };
+      show();
+      if (voteKey) checkRedraw(voteKey); // votes that arrived before this client got here
+      return;
+    }
     gameOver = true;
     rollBtn.disabled = true;
-    haptics.winPattern();
-    socket.send({ type: 'final', value: pos[role], vibeSeconds: 0 });
-    showModal(`<div class="snl-forfeit-card">
-      <div class="snl-forfeit-tier">🏆 Last one standing!</div>
-      <div class="snl-forfeit-text">Everyone else tapped out — you win!</div>
+    hardLocalVibeStop(true);
+    paintClaims();
+    showModal(`<div class="snl-forfeit-card"${voteAttr}>
+      <div class="snl-forfeit-tier">💦 ${roles.length > 2 ? 'Everyone' : 'Both of you'} came — game over</div>
+      <div class="snl-forfeit-text">Nobody reached the summit. Joint forfeit:</div>
+      <div class="snl-forfeit-text" style="font-weight:700">${forfeit}</div>
       ${buildForfeitRecap()}
-      <button id="snl-results" class="snl-btn-primary">Results →</button>
+      <button id="snl-came-lobby" class="snl-btn-primary" style="margin-top:14px">Back to Lobby</button>
+      ${redrawHtml}
     </div>`);
-    modalEl.querySelector('#snl-results')?.addEventListener('click', () => { haptics.stopAll(); state.forfeitAlreadyResolved = true; navigate('#/results'); });
-  }
-
-  function triggerEnduranceLoss() {
-    if (gameOver) return;
-    gameOver = true;
-    rollBtn.disabled = true;
-    haptics.losePattern();
-    const secs = forfeitDuration || 30;
-    haptics.startForfeitVibe(secs);
-    socket.send({ type: 'final', value: pos[role], vibeSeconds: secs });
-    showModal(`<div class="snl-forfeit-card">
-      <div class="snl-forfeit-tier">You tapped out.</div>
-      <div class="snl-forfeit-text">${ENDURANCE_FORFEIT_CAP} forfeits was your limit — vibe for ${secs}s…</div>
-      <button id="snl-results" class="snl-btn-primary" style="margin-top:14px">Results →</button>
-    </div>`);
-    modalEl.querySelector('#snl-results')?.addEventListener('click', () => { haptics.stopAll(); state.forfeitAlreadyResolved = true; navigate('#/results'); });
+    modalEl.querySelector('#snl-came-lobby')?.addEventListener('click', () => { haptics.stopAll(); navigate(`#/session/${state.sessionId}`); });
+    if (voteKey) { wireRedrawButton(voteKey); checkRedraw(voteKey); }
   }
 
   function triggerFinale(winnerRole) {
@@ -823,6 +1264,7 @@ function renderClimber(root) {
     // safety fallback. Navigation to results is triggered by the winner's Finish action.
     gameOver = true;
     rollBtn.disabled = true;
+    finaleWinner = winnerRole || oppOf(role);
     haptics.losePattern();
     openVibeWindow(null); // untimed — the winner drives until they finish or I stop it
     socket.send({ type: 'final', value: pos[role], vibeSeconds: 0 });
@@ -848,6 +1290,14 @@ function renderClimber(root) {
   function resolveLanding(tile) {
     pos[role] = tile;
     repaintBoard();
+
+    // Test menu: a forced forfeit replaces whatever this landing would have been.
+    if (forcedDeckPos !== null || forcedAnyForfeit) {
+      const p = forcedDeckPos; forcedDeckPos = null; forcedAnyForfeit = false;
+      socket.send({ type: MSG.SNL_MOVE_DONE, tile: pos[role], final: false });
+      doForfeitTile(p);
+      return;
+    }
 
     // Pickup
     if (pickupTiles.has(tile) && snlPowerups) {
@@ -887,11 +1337,13 @@ function renderClimber(root) {
 
     // Snake
     if (snakes[tile] !== undefined) {
+      clearStroke('snake');
       const tail = snakes[tile];
       const tier = Math.min(3, tierFor(tile - tail, tile, n));
 
       if (deflect) {
         deflect = false;
+        markPuDone(role, 'deflect', true);
         paintActivePowerups();
         const opp = autoTarget(role);
         pos[opp] = Math.max(1, pos[opp] - (tile - tail));
@@ -906,7 +1358,9 @@ function renderClimber(root) {
         paintHand();
         paintActivePowerups();
         socket.send({ type: MSG.SNL_POWERUP, puId: 'antivenom' });
+        logPowerupPlay(role, 'antivenom', null); // others log it from the message above
         setStatus('Antivenom blocked the snake!');
+        turnNote = '🧪 Antivenom blocked the snake!';
         afterResolution();
         return;
       }
@@ -918,11 +1372,14 @@ function renderClimber(root) {
 
     // Ladder
     if (ladders[tile] !== undefined) {
+      clearStroke('ladder');
       const top = ladders[tile];
       if (greased[role]) {
+        markPuDone(greased[role], 'greased_rung', true);
         greased[role] = false;
         paintActivePowerups();
         setStatus('Greased Rung! Ladder disabled.');
+        turnNote = '🪤 Greased Rung — ladder disabled.';
         afterResolution();
         return;
       }
@@ -943,8 +1400,6 @@ function renderClimber(root) {
   // from Forfeit tiles (🎴) — see doForfeitTile.
   function doSnake(head, tail, tier) {
     setStatus(`Snake! Fell from ${head} to ${tail}. Tier ${tier}.`);
-    const hijacker = hijackFor[role];
-    if (hijacker) hijackFor[role] = null;
 
     const secs = calcVibeSeconds(head - tail, head, n, snlVibeScale);
 
@@ -959,12 +1414,26 @@ function renderClimber(root) {
       return;
     }
 
-    const driver = hijacker || autoTarget(role);
-    const mirrored = mirrorNext;
-    if (mirrored) { mirrorNext = false; paintActivePowerups(); }
-    openVibeWindow(secs);
-    haptics.startForfeitVibe(secs);
-    haptics.setWaveVibeMode(true); // randomly-cycling pattern for the whole vibe
+    const driver = autoTarget(role);
+    // Someone else holding a "mirror the next forfeit" card takes this snake too: the
+    // driver feels it (like the Mirror powerup), anyone else is vibed alongside me on the
+    // driver's one slider.
+    const mirrorHolder = [...mirrorHolders].find(h => h !== role && !departedRoles.has(h)) || null;
+    if (mirrorHolder) mirrorHolders.delete(mirrorHolder);
+    const mirrored = mirrorNext || mirrorHolder === driver;
+    const coVictim = mirrorHolder && mirrorHolder !== driver ? mirrorHolder : null;
+    if (mirrorNext) { mirrorNext = false; markPuDone(role, 'mirror', true); }
+    paintActivePowerups();
+    if (mirrorHolder) logForfeit(mirrorHolder, tier, 'mirror', `🪞 Mirrored ${escapeHtml(name(role))}'s snake vibe`);
+    const owner = mirrored ? driver : role; // whose pattern every shared device runs
+    if (mirrored || coVictim) {
+      startSharedVibe(secs, owner); // same level + pattern on every device that feels it
+    } else {
+      openVibeWindow(secs);
+      haptics.setForfeitIntensity(0.5); // don't inherit the last vibe's level (could be 0)
+      haptics.startForfeitVibe(secs);
+      haptics.setWaveVibeMode(true); // randomly-cycling pattern for the whole vibe
+    }
     startVibeBanner(secs, mirrored
       ? `🐍 ${name(driver)} is driving your vibe — Mirror! They'll feel it too`
       : `🐍 ${name(driver)} is driving your vibe`);
@@ -973,7 +1442,8 @@ function renderClimber(root) {
     // 3-player game only the intended driver reacts, not every other player. `mirror`
     // tells the driver's client to also run its own local vibe at whatever intensity
     // it's dishing out, instead of just controlling mine.
-    socket.send({ type: MSG.SNL_VIBE_START, secs, target: driver, mirror: mirrored });
+    socket.send({ type: MSG.SNL_VIBE_START, secs, target: driver, mirror: mirrored, alsoTarget: coVictim, mirrorCard: mirrorHolder });
+    if (coVictim) socket.send({ type: MSG.SNL_VIBE_START, secs, target: coVictim, victim: true, shared: true, owner, driver, mirrorCard: mirrorHolder });
     // Send immediate position update so opponent board reflects snake fall
     socket.send({ type: MSG.SNL_MOVE_DONE, tile: pos[role], final: false });
     // Advance turn when we receive SNL_VIBE_STOP
@@ -984,17 +1454,22 @@ function renderClimber(root) {
       stopVibeBanner();
       afterResolution();
     };
-    const onRemoteStop = () => { clearTimeout(fallback); onStop(); };
+    const onRemoteStop = ev => {
+      if (!stopIsForMe(ev)) return;
+      socket.removeEventListener(MSG.SNL_VIBE_STOP, onRemoteStop);
+      clearTimeout(fallback);
+      onStop();
+    };
     // fallback timeout in case the stop message is lost
     const fallback = setTimeout(() => {
       socket.removeEventListener(MSG.SNL_VIBE_STOP, onRemoteStop);
       onStop();
     }, (secs + 6) * 1000);
-    socket.addEventListener(MSG.SNL_VIBE_STOP, onRemoteStop, { once: true });
+    socket.addEventListener(MSG.SNL_VIBE_STOP, onRemoteStop);
     vibeSkipHandler = () => {
       clearTimeout(fallback);
       socket.removeEventListener(MSG.SNL_VIBE_STOP, onRemoteStop);
-      socket.send({ type: MSG.SNL_VIBE_STOP });
+      [driver, coVictim].filter(Boolean).forEach(t => socket.send({ type: MSG.SNL_VIBE_STOP, target: t }));
       onStop();
     };
   }
@@ -1005,9 +1480,10 @@ function renderClimber(root) {
     const secs = calcVibeSeconds(head - tail, head, n, snlVibeScale);
     // Drive `target` (not the default active victim — that's me, the safe deflector).
     vibeDriveTargets = [target];
+    drivePattern = 'wave';
     vibeSlider.value = 50; vibePctEl.textContent = '50%';
-    socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: 0.5, pattern: 'wave', target });
     socket.send({ type: MSG.SNL_VIBE_START, secs, target, victim: true });
+    socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: 0.5, pattern: 'wave', target });
     startVibeBanner(secs, `🐍 Deflected! You're driving ${name(target)}'s vibe`);
     startSliderCountdown(secs, () => {
       socket.send({ type: MSG.SNL_VIBE_STOP, target });
@@ -1018,19 +1494,24 @@ function renderClimber(root) {
   }
 
   // ── forfeit tile resolution (🎴 — always a card, never vibe) ──
-  function doForfeitTile() {
-    setStatus('Forfeit tile!');
-    const { card, idx } = drawForfeit();
+  const mirrorAssigned = new Set(); // draw indexes my Mirror powerup sent on (redraw re-arms it)
+  function doForfeitTile(forcedPos = null, rearmMirror = false) {
+    setStatus(rearmMirror ? 'Redrawn — new forfeit (mirrored)!' : 'Forfeit tile!');
+    const { card, idx } = drawForfeit(forcedPos);
     if (!card) { afterResolution(); return; }
     socket.send({ type: MSG.SNL_FORFEIT_DRAW, cardIndex: idx, secs: 0 });
-    if (mirrorNext) {
+    // Same order as every other client sees it: the draw first, then any Mirror assign.
+    noteCardDrawn(card, idx, role);
+    if (mirrorNext || rearmMirror) {
+      if (!rearmMirror) markPuDone(role, 'mirror', true); // already marked on the first card
       mirrorNext = false;
+      if (cardRedrawOn && card.ai) mirrorAssigned.add(idx);
       paintActivePowerups();
       socket.send({ type: MSG.SNL_FORFEIT_ASSIGN, cardIndex: idx, target: autoTarget(role) });
+      noteCardDrawn(card, idx, autoTarget(role)); // my own assign isn't echoed back to me
     }
-    noteMyForfeitTaken();
     if (gameOver) return;
-    showForfeitModal(card, idx, role, afterResolution);
+    showForfeitModal(card, idx, role, () => applyCardEffect(card, afterResolution, true, idx));
   }
 
   // ── ladder resolution ──
@@ -1064,17 +1545,29 @@ function renderClimber(root) {
 
     modalEl.querySelector('#snl-lv').addEventListener('click', () => {
       hideModal();
+      // My "mirror the next forfeit" card: everyone else's ladder vibe is the forfeit, so
+      // I feel it too — one shared pattern, my slider sets everyone's intensity.
+      const mirrorSelf = mirrorHolders.delete(role);
+      if (mirrorSelf) { paintActivePowerups(); logForfeit(role, '–', 'mirror', '🪞 Mirrored the ladder vibe'); }
+      mirrorVibeActive = mirrorSelf;
+      drivePattern = mirrorSelf ? SHARED_PATTERN : 'wave';
+      if (mirrorSelf) startSharedVibe(secs, role);
       vibeDriveTargets = targets.slice();
       vibeSlider.value = 50; vibePctEl.textContent = '50%';
       targets.forEach(t => {
-        socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: 0.5, pattern: 'wave', target: t });
+        // START first: it opens the victim's vibe window, and a CTRL arriving before it
+        // was dropped — so victims sat silent until the climber touched the slider.
         // Tell each victim WHY they're buzzing + for how long (they don't run this code).
-        socket.send({ type: MSG.SNL_VIBE_START, secs, target: t, victim: true, bottom, top, driver: role });
+        socket.send({ type: MSG.SNL_VIBE_START, secs, target: t, victim: true, bottom, top, driver: role,
+          shared: mirrorSelf, owner: role, mirrorCard: mirrorSelf ? role : null });
+        socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: 0.5, pattern: drivePattern, target: t });
       });
       startVibeBanner(secs, `🪜 You climbed ${bottom}→${top} — driving ${names}'s vibe`);
       startSliderCountdown(secs, () => {
         targets.forEach(t => socket.send({ type: MSG.SNL_VIBE_STOP, target: t }));
         vibeDriveTargets = null;
+        if (mirrorSelf) { closeVibeWindow(); haptics.stopAll(); haptics.setWaveVibeMode(false); mirrorVibeActive = false; }
+        drivePattern = 'wave';
         stopVibeBanner();
         afterResolution();
       });
@@ -1123,7 +1616,17 @@ function renderClimber(root) {
 
   // ── roll ──
   function doRoll(ti) {
-    const die = (loadedDie !== null) ? loadedDie : rollFor(seed, ti);
+    let die = (loadedDie !== null) ? loadedDie : rollFor(seed, ti);
+    // Test menu: land on a snake head / ladder foot — only one a real die could reach
+    // (1–6 ahead), and the die shows that number. If none is in reach this roll, it
+    // stays armed for the next one.
+    if (forcedLanding && loadedDie === null) {
+      const spots = Object.keys(forcedLanding === 'snake' ? snakes : ladders).map(Number)
+        .filter(t => t - pos[role] >= 1 && t - pos[role] <= 6).sort((a, b) => a - b);
+      if (spots.length) { die = spots[0] - pos[role]; forcedLanding = null; }
+    }
+    if (loadedDie !== null) markPuDone(role, 'loaded_die', true);
+    if (doubleMoveArmed) { doubleMoveArmed = false; markPuDone(role, 'double_move', true); }
     loadedDie = null;
     paintActivePowerups(); // a spent Loaded Die must drop off the armed-effects strip
     dieEl.textContent = ['', '⚀','⚁','⚂','⚃','⚄','⚅'][die] || String(die);
@@ -1166,25 +1669,32 @@ function renderClimber(root) {
   };
 
   const onPowerup = ev => {
-    const { role: r, puId, draw, target } = ev.detail;
+    const { role: r, puId, draw, target, give } = ev.detail;
     if (!puId) return;
+    if (give) { // Surrender T3 hand-over — nothing is played, it just changes hands
+      if (hands[r]) { const i = hands[r].indexOf(puId); if (i >= 0) hands[r].splice(i, 1); }
+      if (target && hands[target]) hands[target].push(puId);
+      if (target === role) { paintHand(); setStatus(`${name(r)} surrendered ${POWERUP_INFO[puId]?.label || puId} to you!`); }
+      return;
+    }
     if (draw) { if (r !== role && hands[r]) hands[r].push(puId); return; }
     applyPowerup(puId, r, target);
     logPowerupPlay(r, puId, target);
     if (r === role) paintHand();
   };
+  const onPuDone = ev => { if (ev.detail.byRole && ev.detail.puId) markPuDone(ev.detail.byRole, ev.detail.puId); };
 
   // Opponent draws a forfeit — witness modal
   const onForfeitDraw = ev => {
     const { cardIndex, secs } = ev.detail;
     if (typeof cardIndex !== 'number') return;
     forfeitIdx = Math.max(forfeitIdx, cardIndex + 1);
-    const card = forfeitDeck[cardIndex];
+    // % length: the deck cycles — draws past the end used to be silently ignored here.
+    const card = forfeitDeck[cardIndex % forfeitDeck.length];
     if (!card) return;
-    if (secs > 0 && !isSolo) {
-      // I might be the driver (opponent vibing)
-    }
-    showForfeitModal(card, cardIndex, activeRole(), () => {});
+    showForfeitModal(card, cardIndex, ev.detail.role || activeRole(), () => {});
+    noteCardDrawn(card, cardIndex, ev.detail.role || activeRole());
+    if (cardRedrawOn && card.ai) checkRedraw(`card:${cardIndex}`);
   };
 
   // Ladder-assigned forfeit — logged for everyone, but only the target confirms it
@@ -1192,28 +1702,66 @@ function renderClimber(root) {
     const { cardIndex, target } = ev.detail;
     if (!target || typeof cardIndex !== 'number') return;
     forfeitIdx = Math.max(forfeitIdx, cardIndex + 1);
-    const card = forfeitDeck[cardIndex];
+    const card = forfeitDeck[cardIndex % forfeitDeck.length];
     if (!card) return;
     const text = escapeHtml(resolveForfeitText(card, seed, cardIndex));
     logForfeit(target, card.tier, card.category, text);
+    noteCardDrawn(card, cardIndex, target);
     if (target !== role) return;
-    noteMyForfeitTaken();
     if (gameOver) return;
-    showModal(`<div class="snl-forfeit-card">
+    // A mirrored AI card replaces the witness modal here, so it carries the Redraw vote too
+    // (the handler was registered when the draw itself arrived).
+    const voteKey = cardRedrawOn && card.ai && redrawHandlers.has(`card:${cardIndex}`) ? `card:${cardIndex}` : null;
+    showModal(`<div class="snl-forfeit-card"${voteKey ? ` data-vote="${voteKey}"` : ''}>
       <div class="snl-forfeit-cat">${card.category}</div>
-      <div class="snl-forfeit-tier">Tier ${card.tier} — Ladder punishment!</div>
+      <div class="snl-forfeit-tier">Tier ${card.tier} — ${voteKey ? 'Mirrored onto you!' : 'Ladder punishment!'}</div>
       <div class="snl-forfeit-text">${text}</div>
       <button id="snl-fass-ok" class="snl-btn-primary">Accept ✓</button>
+      ${voteKey ? redrawButtonHtml(voteKey) : ''}
     </div>`);
-    modalEl.querySelector('#snl-fass-ok').addEventListener('click', () => hideModal());
+    modalEl.querySelector('#snl-fass-ok').addEventListener('click', () => { hideModal(); applyCardEffect(card, () => {}, false, cardIndex); });
+    if (voteKey) wireRedrawButton(voteKey);
   };
 
   // Active player's snake started — I'm the driver, show the slider. `victim:true` flips
   // it: a remote driver (ladder climber / deflector) is vibing ME, so show a "you're
   // being vibed" banner instead — my intensity then arrives via SNL_VIBE_CTRL.
   const onVibeStart = ev => {
+    const claimKind = claims.find(cl => cl.id === ev.detail.claimId)?.kind;
+    if (Number.isInteger(ev.detail.claimId)) dropClaim(ev.detail.claimId); // cashed in by someone
+    if (ev.detail.mirrorCard && mirrorHolders.delete(ev.detail.mirrorCard)) { // used up — everyone forgets it
+      logForfeit(ev.detail.mirrorCard, '–', 'mirror', `🪞 Mirrored ${escapeHtml(name(ev.detail.role))}'s ${ev.detail.bottom ? 'ladder' : 'snake'} vibe`);
+      paintActivePowerups();
+    }
     if (ev.detail.target && ev.detail.target !== role) return; // someone else is involved
     const secs = ev.detail.secs || 10;
+    if (ev.detail.victim && ev.detail.shared) {
+      // One vibe felt by several players (mirror card / mirrored ladder): same pattern and
+      // start level as the others; the driver's slider moves everyone's intensity.
+      startSharedVibe(secs, ev.detail.owner || ev.detail.role);
+      startVibeBanner(secs, ev.detail.bottom && ev.detail.top
+        ? `🪜 ${name(ev.detail.driver || ev.detail.role)} climbed ${ev.detail.bottom}→${ev.detail.top} — and mirrors it with you (${secs}s)`
+        : `🪞 Mirror card — you take ${name(ev.detail.role)}'s snake vibe too (${secs}s)`);
+      setStatus(`You're being vibed for ${secs}s.`);
+      clearTimeout(victimFallbackTimer);
+      victimFallbackTimer = setTimeout(() => hardLocalVibeStop(), (secs + 4) * 1000);
+      return;
+    }
+    if (ev.detail.victim && Number.isInteger(ev.detail.claimId)) {
+      // A vibe card of mine was claimed: run it on my own timer, intensity from the claimer.
+      openVibeWindow(secs);
+      haptics.setForfeitIntensity(0.5);
+      haptics.startForfeitVibe(secs);
+      haptics.setWaveVibeMode(true);
+      const who = name(ev.detail.driver || ev.detail.role);
+      startVibeBanner(secs, claimKind === 'hijack'
+        ? `🎛 ${who} hijacked your vibe — ${secs}s`
+        : `⚡ ${who} claimed your vibe card — ${Math.round(secs / 60)} min`);
+      setStatus(claimKind === 'hijack' ? `${who} hijacked your vibe.` : `${who} claimed your vibe card.`);
+      clearTimeout(victimFallbackTimer);
+      victimFallbackTimer = setTimeout(() => hardLocalVibeStop(), (secs + 1) * 1000);
+      return;
+    }
     if (ev.detail.victim) {
       haptics.setWaveVibeMode(true); // randomly-cycling pattern for the whole vibe
       const { bottom, top } = ev.detail;
@@ -1230,14 +1778,27 @@ function renderClimber(root) {
       return;
     }
     mirrorVibeActive = !!ev.detail.mirror;
-    vibeDriveTargets = null; // snake: my slider drives the lone active victim (the faller)
+    // Drive the player who actually sent this (the faller). Falling back to activeRole()
+    // only if the server omitted it — in 3P a drifted turn pointer would otherwise send
+    // my slider to the wrong player.
+    vibeDriveTargets = ev.detail.role ? [ev.detail.role] : null;
+    if (ev.detail.alsoTarget && vibeDriveTargets) vibeDriveTargets.push(ev.detail.alsoTarget);
+    drivePattern = (mirrorVibeActive || ev.detail.alsoTarget) ? SHARED_PATTERN : 'wave';
     vibeSlider.value = 50; vibePctEl.textContent = '50%';
-    if (mirrorVibeActive) { openVibeWindow(secs); haptics.startForfeitVibe(secs); haptics.setWaveVibeMode(true); } // Mirror: I feel what I dish out
+    if (mirrorVibeActive) {
+      // Mirror: I feel what I dish out — same start level/pattern as the faller, and push
+      // it to them too so both devices match before the slider is ever touched.
+      startSharedVibe(secs, role);
+      vibeDriveTargets?.forEach(t => socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: SHARED_START, pattern: SHARED_PATTERN, target: t }));
+    }
     startVibeBanner(secs, mirrorVibeActive
       ? `🐍 ${name(activeRole())} hit a snake — Mirror! You're driving AND feeling it`
       : `🐍 ${name(activeRole())} hit a snake — you're driving!`);
+    const stopTargets = vibeDriveTargets ? vibeDriveTargets.slice() : [activeRole()];
     startSliderCountdown(secs, () => {
-      socket.send({ type: MSG.SNL_VIBE_STOP });
+      // Addressed to the faller (and mirror co-victim) only — an untargeted stop also hit
+      // a 3rd player, ending a vibe claim they were driving or feeling.
+      stopTargets.forEach(t => socket.send({ type: MSG.SNL_VIBE_STOP, target: t }));
       if (mirrorVibeActive) { closeVibeWindow(); haptics.stopAll(); haptics.setWaveVibeMode(false); mirrorVibeActive = false; }
       stopVibeBanner();
     });
@@ -1250,16 +1811,17 @@ function renderClimber(root) {
   // that cap would matter, so this only changes behavior for the untimed Finale case.
   const onVibeCtrl = ev => {
     if (!vibeWindowOpen()) return; // late/stale control message — never restart from one
+    // The window keeps a few seconds of slack for lag, but a timed vibe whose time is up
+    // stays over: a CTRL landing in that slack used to re-arm it for another second.
+    const remainMs = vibeEndsAt - performance.now();
+    if (vibeEndsAt !== Infinity && remainMs <= 0) return;
     if (!haptics.isForfeitActive()) {
       // Re-arm only for the time the window has left: the untimed Finale/Watched flows
       // get the big safety cap, a timed vibe gets just its remaining seconds.
-      const remain = vibeWindowUntil === Infinity
-        ? FINALE_VIBE_SAFETY_CAP_SECS
-        : Math.max(1, Math.ceil((vibeWindowUntil - performance.now()) / 1000));
-      haptics.addForfeitSeconds(remain);
+      haptics.addForfeitSeconds(vibeEndsAt === Infinity ? FINALE_VIBE_SAFETY_CAP_SECS : remainMs / 1000);
     }
     haptics.setForfeitIntensity(ev.detail.intensity || 0);
-    if (ev.detail.pattern) haptics.setWaveVibeMode(ev.detail.pattern === 'wave');
+    if (ev.detail.pattern) haptics.setDrivePattern(ev.detail.pattern);
     // Shared-slider vibes (mutual betrayal): I'm both driving and feeling it, so reflect
     // the other driver's drag on my own slider so the one control stays in sync.
     if (mirrorVibeActive && vibeRow.style.display !== 'none') {
@@ -1269,7 +1831,19 @@ function renderClimber(root) {
   };
 
   // Vibe ended — stop haptics (I'm victim) and hide slider (I'm driver)
-  const onVibeStop = () => hardLocalVibeStop();
+  // A driver whose own countdown is still running (e.g. the other half of a mutual
+  // betrayal, or the snake driver when the faller hits Skip) finishes that countdown
+  // properly — sending its own stops and advancing the turn — instead of having the
+  // interval silently cleared and its expiry left dangling to fire on a later vibe.
+  const onVibeStop = ev => {
+    if (!stopIsForMe(ev)) return;
+    if (vibeOnExpire) {
+      clearInterval(vibeInt);
+      const fn = vibeOnExpire; vibeOnExpire = null;
+      fn();
+    }
+    hardLocalVibeStop();
+  };
 
   // Hard Stop pressed (here or by another player, see hardStop.js). The device is
   // already off; finish whatever wait was in progress so the turn moves on, then
@@ -1313,16 +1887,18 @@ function renderClimber(root) {
 
     if (!iDrive && !iVictim) { finishLander(); return; } // 3P bystander to this fork
 
-    if (iVictim) { openVibeWindow(secs); haptics.startForfeitVibe(secs); haptics.setWaveVibeMode(true); }
+    const shared = iDrive && iVictim; // mutual betrayal: both drive AND feel one vibe
+    if (shared) startSharedVibe(secs, driverRoles[0]); // lander's pattern for both
+    else if (iVictim) { openVibeWindow(secs); haptics.setForfeitIntensity(0.5); haptics.startForfeitVibe(secs); haptics.setWaveVibeMode(true); }
 
     if (iDrive) {
       // I hold a slider. mirrorVibeActive means I also feel what I dish out (mutual
       // betrayal) and keeps my slider synced with the other driver's drag via onVibeCtrl.
       mirrorVibeActive = iVictim;
+      drivePattern = shared ? SHARED_PATTERN : 'wave';
       vibeDriveTargets = victimRoles.filter(r => r !== role);
       vibeSlider.value = 50; vibePctEl.textContent = '50%';
-      if (iVictim) haptics.setForfeitIntensity(0.5);
-      vibeDriveTargets.forEach(t => socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: 0.5, pattern: 'wave', target: t }));
+      vibeDriveTargets.forEach(t => socket.send({ type: MSG.SNL_VIBE_CTRL, intensity: 0.5, pattern: shared ? SHARED_PATTERN : 'wave', target: t }));
       startVibeBanner(secs, labels.driver);
       startSliderCountdown(secs, () => {
         vibeDriveTargets?.forEach(t => socket.send({ type: MSG.SNL_VIBE_STOP, target: t }));
@@ -1336,9 +1912,13 @@ function renderClimber(root) {
       // their SNL_VIBE_STOP lands (with a safety fallback if it goes missing).
       startVibeBanner(secs, labels.victim);
       const onStop = () => { vibeSkipHandler = null; closeVibeWindow(); haptics.stopAll(); haptics.setWaveVibeMode(false); stopVibeBanner(); finishLander(); };
-      const onRemoteStop = () => { clearTimeout(fb); onStop(); };
+      const onRemoteStop = ev => {
+        if (!stopIsForMe(ev)) return;
+        socket.removeEventListener(MSG.SNL_VIBE_STOP, onRemoteStop);
+        clearTimeout(fb); onStop();
+      };
       const fb = setTimeout(() => { socket.removeEventListener(MSG.SNL_VIBE_STOP, onRemoteStop); onStop(); }, (secs + 6) * 1000);
-      socket.addEventListener(MSG.SNL_VIBE_STOP, onRemoteStop, { once: true });
+      socket.addEventListener(MSG.SNL_VIBE_STOP, onRemoteStop);
       vibeSkipHandler = () => { clearTimeout(fb); socket.removeEventListener(MSG.SNL_VIBE_STOP, onRemoteStop); onStop(); };
     }
   }
@@ -1400,16 +1980,98 @@ function renderClimber(root) {
   // Winner clicked Return to Lobby on their Finale panel — everyone else stops vibing and
   // follows them back to the lobby, rather than leaving when they individually feel like it.
   const onFinaleDone = () => { haptics.stopAll(); hideModal(); navigate(`#/session/${state.sessionId}`); };
-  const onEnduranceOut = ev => {
-    const r = ev.detail?.role;
-    if (r && roles.includes(r) && !outRoles.has(r)) { outRoles.add(r); checkEnduranceEnd(); }
+  const onEdgeCount = ev => {
+    const { role: r, count, total } = ev.detail;
+    if (r && r !== role && !gameOver) setStatus(`🌀 ${name(r)} edging: ${count} / ${total}`);
   };
+  const onTestForce = ev => {
+    if (ev.detail.target !== role) return;
+    if (ev.detail.kind === 'forfeit') { forcedAnyForfeit = true; return; } // silent
+    if (ev.detail.kind === 'snake' || ev.detail.kind === 'ladder') {
+      forcedLanding = ev.detail.kind; // silent — the target must not know
+      return;
+    }
+    forcedDeckPos = ev.detail.deckPos;
+  };
+
+  // ── hidden test menu ── Ctrl+Alt+T (browsers reserve Ctrl+T for "new tab" and never
+  // pass it to the page). Pick a player and a forfeit card: their next landing draws it.
+  let testMenuEl = null;
+  function openTestMenu() {
+    if (testMenuEl) { testMenuEl.remove(); testMenuEl = null; return; }
+    let target = roles.find(r => r !== role) || role;
+    testMenuEl = document.createElement('div');
+    testMenuEl.className = 'snl-modal';
+    testMenuEl.style.display = 'flex';
+    testMenuEl.style.zIndex = '9000';
+    const paint = () => {
+      testMenuEl.innerHTML = `<div class="snl-forfeit-card" style="max-height:80vh;overflow:auto;text-align:left">
+        <div class="snl-forfeit-tier">🧪 Test menu — force next forfeit</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">${roles.map(r =>
+          `<button class="${r === target ? 'snl-btn-primary' : 'snl-btn-secondary'} snl-test-who" data-r="${r}">${escapeHtml(name(r))}${r === role ? ' (me)' : ''}</button>`).join('')}</div>
+        <div style="margin:4px 0 2px;font-weight:700">Next roll lands on</div>
+        <div style="display:flex;gap:6px;margin-bottom:6px">
+          <button class="snl-btn-secondary snl-test-land" data-k="snake">🐍 Snake</button>
+          <button class="snl-btn-secondary snl-test-land" data-k="ladder">🪜 Ladder</button>
+          <button class="snl-btn-secondary snl-test-land" data-k="forfeit">🎴 Forfeit</button>
+        </div>
+        <div style="margin:4px 0 2px;font-weight:700">Give me a powerup</div>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px">${((isSolo || isWatched) ? SELF_ONLY_POWERUP_IDS : POWERUP_IDS).map(id =>
+          `<button class="snl-btn-secondary snl-test-pu" data-id="${id}">${POWERUP_INFO[id]?.label || id}</button>`).join('')}</div>
+        <div style="margin:4px 0 2px;font-weight:700">Next landing draws</div>
+        <div style="display:flex;flex-direction:column;gap:4px">${forfeitDeck.map((cd, i) => cd.category === 'custom' ? '' :
+          `<button class="snl-btn-secondary snl-test-card" data-i="${i}" style="text-align:left">[${cd.category} T${cd.tier}] ${escapeHtml(cd.text)}</button>`).join('')}</div>
+        <button class="snl-btn-secondary" id="snl-test-close" style="margin-top:10px">Close</button>
+      </div>`;
+      testMenuEl.querySelectorAll('.snl-test-who').forEach(b => b.addEventListener('click', () => { target = b.dataset.r; paint(); }));
+      testMenuEl.querySelectorAll('.snl-test-land').forEach(b => b.addEventListener('click', () => {
+        const kind = b.dataset.k;
+        if (target === role) { if (kind === 'forfeit') forcedAnyForfeit = true; else forcedLanding = kind; }
+        else socket.send({ type: MSG.SNL_TEST_FORCE, target, kind });
+        setStatus(kind === 'forfeit'
+          ? `🧪 Wherever ${name(target)} lands next, it's a forfeit.`
+          : `🧪 ${name(target)} lands on a ${kind} on the next roll that can reach one (1–6 ahead).`);
+        testMenuEl.remove(); testMenuEl = null;
+      }));
+      testMenuEl.querySelectorAll('.snl-test-pu').forEach(b => b.addEventListener('click', () => {
+        hands[role].push(b.dataset.id);
+        paintHand();
+        setStatus(`🧪 Added ${POWERUP_INFO[b.dataset.id]?.label || b.dataset.id} to your hand.`);
+      }));
+      testMenuEl.querySelectorAll('.snl-test-card').forEach(b => b.addEventListener('click', () => {
+        const deckPos = +b.dataset.i;
+        if (target === role) forcedDeckPos = deckPos;
+        else socket.send({ type: MSG.SNL_TEST_FORCE, target, kind: 'card', deckPos });
+        setStatus(`🧪 ${name(target)}'s next landing draws: ${forfeitDeck[deckPos].text}`);
+        testMenuEl.remove(); testMenuEl = null;
+      }));
+      testMenuEl.querySelector('#snl-test-close').addEventListener('click', () => { testMenuEl.remove(); testMenuEl = null; });
+    };
+    paint();
+    root.querySelector('.snl-root').appendChild(testMenuEl);
+  }
+  const onTestKey = ev => {
+    if (profileKey(state.myName) !== 0x371a55cc) return;
+    if (ev.ctrlKey && ev.altKey && (ev.key === 't' || ev.key === 'T' || ev.code === 'KeyT')) { ev.preventDefault(); openTestMenu(); }
+  };
+  window.addEventListener('keydown', onTestKey);
+
+  const onEnduranceOut = ev => { if (ev.detail?.role) markCame(ev.detail.role); };
+  const onRedrawVote = ev => { const { role: r, key } = ev.detail || {}; if (r && typeof key === 'string' && roles.includes(r)) addRedrawVote(key, r); };
   // Watched mode's controller ('guest') isn't in `roles` (they never take a turn), but the
   // climber still needs to know if their controller vanishes.
   const disconnectableRoles = isWatched ? [...roles, 'guest'] : roles;
   const onPeerLeft = ev => {
     const r = ev.detail?.role;
     if (r && disconnectableRoles.includes(r)) departedRoles.add(r);
+    paintClaims();
+    // The Finale vibe is untimed and only the winner can end it — if they're gone, nobody
+    // ever would (up to the hour-long safety cap). Stop it here.
+    if (r && r === finaleWinner) {
+      hardLocalVibeStop(true);
+      const btn = modalEl.querySelector('#snl-finale-selfstop');
+      if (btn) { btn.disabled = true; btn.textContent = 'Stopped — winner left'; }
+    }
     if (!gameOver) setStatus(r ? `${name(r)} disconnected.` : 'A player disconnected.');
     renderDisconnectBanner();
   };
@@ -1430,6 +2092,10 @@ function renderClimber(root) {
   socket.addEventListener(MSG.SNL_COOP_CHOICE,     onCoopChoice);
   socket.addEventListener(MSG.SNL_COOP_REVEAL,     onCoopReveal);
   socket.addEventListener(MSG.SNL_ENDURANCE_OUT,   onEnduranceOut);
+  socket.addEventListener(MSG.SNL_REDRAW_VOTE,     onRedrawVote);
+  socket.addEventListener(MSG.SNL_EDGE_COUNT,      onEdgeCount);
+  socket.addEventListener(MSG.SNL_TEST_FORCE,      onTestForce);
+  socket.addEventListener(MSG.SNL_PU_DONE,         onPuDone);
   socket.addEventListener('opp_final',             onOppFinal);
   socket.addEventListener(MSG.SNL_FINALE_DONE,     onFinaleDone);
   socket.addEventListener('peer_left',             onPeerLeft);
@@ -1455,6 +2121,11 @@ function renderClimber(root) {
     socket.removeEventListener(MSG.SNL_COOP_CHOICE,   onCoopChoice);
     socket.removeEventListener(MSG.SNL_COOP_REVEAL,   onCoopReveal);
     socket.removeEventListener(MSG.SNL_ENDURANCE_OUT, onEnduranceOut);
+    socket.removeEventListener(MSG.SNL_REDRAW_VOTE,   onRedrawVote);
+    socket.removeEventListener(MSG.SNL_EDGE_COUNT,    onEdgeCount);
+    socket.removeEventListener(MSG.SNL_TEST_FORCE,    onTestForce);
+    socket.removeEventListener(MSG.SNL_PU_DONE,       onPuDone);
+    window.removeEventListener('keydown', onTestKey);
     socket.removeEventListener('opp_final',           onOppFinal);
     socket.removeEventListener(MSG.SNL_FINALE_DONE,   onFinaleDone);
     socket.removeEventListener('peer_left',           onPeerLeft);
@@ -1502,7 +2173,7 @@ function pairMeta(board) {
   return board.__snlPairMeta;
 }
 
-function renderBoard(wrap, board, positions) {
+function renderBoard(wrap, board, positions, scale = 'full') {
   const { n, cols, snakes, ladders, forfeitTiles, pickupTiles, forkTiles } = board;
   const { color, tailOfHead, topOfBottom } = pairMeta(board);
   const rows = Math.ceil(n / cols);
@@ -1511,11 +2182,11 @@ function renderBoard(wrap, board, positions) {
     const { col, row } = tileGridPos(tile, cols);
     const dr = rows - 1 - row;
     let icon = '', cls = 'snl-cell', dest = '', title = '', style = '';
-    if (snakes[tile] !== undefined)        { icon = '🐍'; cls += ' snl-snake'; dest = `-${tile - snakes[tile]}`; title = `Viper: ${tile} → ${snakes[tile]} (drop ${tile - snakes[tile]})`; style = `border-color:${color[tile]}`; }
+    if (snakes[tile] !== undefined)        { icon = '🐍'; cls += ' snl-snake'; dest = `-${tile - snakes[tile]}`; title = `Viper: ${tile} → ${snakes[tile]} (drop ${tile - snakes[tile]}) — ${calcVibeSeconds(tile - snakes[tile], tile, n, scale)}s vibe`; style = `border-color:${color[tile]}`; }
     else if (tailOfHead[tile] !== undefined) { icon = '🐍'; cls += ' snl-snake-tail'; title = `Viper tail — no effect landing here (head is at ${tailOfHead[tile]})`; style = `border-color:${color[tile]}`; }
-    else if (ladders[tile] !== undefined)  { icon = '🪜'; cls += ' snl-ladder'; dest = `+${ladders[tile] - tile}`; title = `Vine: ${tile} → ${ladders[tile]} (climb ${ladders[tile] - tile})`; style = `border-color:${color[tile]}`; }
+    else if (ladders[tile] !== undefined)  { icon = '🪜'; cls += ' snl-ladder'; dest = `+${ladders[tile] - tile}`; title = `Vine: ${tile} → ${ladders[tile]} (climb ${ladders[tile] - tile}) — ${calcVibeSeconds(ladders[tile] - tile, ladders[tile], n, scale)}s vibe`; style = `border-color:${color[tile]}`; }
     else if (topOfBottom[tile] !== undefined) { icon = '🪜'; cls += ' snl-ladder-top'; title = `Vine top — no effect landing here (bottom is at ${topOfBottom[tile]})`; style = `border-color:${color[tile]}`; }
-    else if (forfeitTiles.has(tile))  { icon = '🎴'; cls += ' snl-forfeit-tile'; }
+    // Forfeit spaces are hidden — landing on one is a surprise.
     else if (pickupTiles.has(tile))   { icon = '⭐'; cls += ' snl-pickup'; }
     else if (forkTiles.has(tile))     { icon = '🔱'; cls += ' snl-fork'; }
     if (tile === n) cls += ' snl-finish';

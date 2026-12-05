@@ -1,5 +1,6 @@
 import { ButtplugClient, ButtplugBrowserWebsocketClientConnector } from 'buttplug';
 import { ButtplugWasmClientConnector } from 'buttplug-wasm/dist/buttplug-wasm.mjs';
+import { makeRng } from './game/seededRng.js';
 import { getVibeMode as _getVibeMode, setVibeMode as _setVibeMode, createVibeModeDriver, vibeModeLabel, VIBE_MODES } from './vibeModes.js';
 
 export { VIBE_MODES };
@@ -12,16 +13,38 @@ export function setVibeMode(id) {
 
 let client = null;
 let devices = [];
+
+// Timed channels run off a wall-clock deadline, not "subtract 0.1s per 100ms tick". Browsers
+// throttle timers in a background tab / on a locked phone to ~1 tick per second (or less),
+// and the old per-tick countdown then ran 10× too long — the vibe kept going long after
+// the on-screen timer had hit zero.
+const now = () => performance.now();
+const secsLeft = endAt => Math.max(0, (endAt - now()) / 1000);
+const extendEnd = (endAt, n) => Math.max(endAt, now()) + n * 1000;
 let stopTimer = null;
 let vibeSeconds = 0;
+let vibeEndAt = 0;
 let vibeTickInterval = null;
 let missSpikeUntil = 0; // timestamp until which an explicit pulse() should win over ambient loops
 
 // Hard-stop gate. Every command to a device goes through vibe(), so while this window is
 // open nothing can drive the toy — not a pattern tick, a late network message, or an
 // in-flight promise that resolves after the stop.
+//
+// The gate is a latch, not a fixed timer: every vibe request that hits it while it's
+// closed pushes the release out again, so it only reopens after PANIC_QUIET_MS with
+// nothing asking to vibe. A fixed 2s hold used to let anything still running (a game's
+// own setInterval, a remote player's slider, a repeating pulse) switch the toy straight
+// back on two seconds after the hard stop — which looked like the button "not working".
+const PANIC_MIN_HOLD_MS = 2000;
+const PANIC_QUIET_MS = 1500;
 let suppressUntil = 0;
 const suppressed = () => performance.now() < suppressUntil;
+function blocked() {
+  if (!suppressed()) return false;
+  suppressUntil = Math.max(suppressUntil, performance.now() + PANIC_QUIET_MS);
+  return true;
+}
 
 // One-shot pattern steps (win/lose) — tracked so a stop can cancel the ones still
 // pending instead of letting them vibe again after it.
@@ -31,8 +54,47 @@ function patternTimeout(fn, ms) {
   _patternTimers.push(id);
 }
 
+// ── Device command pump ── At most one command per device is in flight, and only the
+// newest requested level waits behind it (older ones are dropped). Before this, every
+// 100ms pattern tick and every slider event fired its own vibrate() concurrently, and the
+// buttplug server/Bluetooth stack doesn't guarantee they complete in the order sent — so
+// a stop could land BEFORE a vibrate that was issued just ahead of it, leaving the toy
+// running with nothing left to stop it. Now the last thing asked for is always the last
+// thing the device receives.
+const CMD_TIMEOUT_MS = 1500; // don't let one hung BLE write block every later command
+let _pumpNext = null;        // level waiting to be sent (0 = stop), null = nothing queued
+let _pumpBusy = false;
+let _lastRequested = 0;
+let _settleTimer = null;
+
+function sendLevel(level) {
+  _lastRequested = level;
+  _pumpNext = level;
+  if (!_pumpBusy) runPump();
+}
+
+async function runPump() {
+  _pumpBusy = true;
+  try {
+    while (_pumpNext !== null) {
+      const lvl = _pumpNext;
+      _pumpNext = null;
+      const sends = devices.map(d => (lvl > 0 ? d.vibrate(lvl) : d.stop()).catch(() => {}));
+      await Promise.race([Promise.all(sends), new Promise(r => setTimeout(r, CMD_TIMEOUT_MS))]);
+    }
+  } finally {
+    _pumpBusy = false;
+  }
+}
+
 function stopAllDevices() {
+  // Immediate stop for responsiveness, plus a queued one that is guaranteed to go out
+  // after whatever command is still in flight, plus one more shortly after in case a
+  // timed-out write finally lands late — but only if nothing has asked to vibe since.
   devices.forEach(d => d.stop().catch(() => {}));
+  sendLevel(0);
+  clearTimeout(_settleTimer);
+  _settleTimer = setTimeout(() => { if (_lastRequested === 0) sendLevel(0); }, 400);
 }
 
 export async function connect(mode = 'bluetooth') {
@@ -81,12 +143,12 @@ export async function connect(mode = 'bluetooth') {
 }
 
 async function vibe(intensity) {
-  if (devices.length === 0 || suppressed()) return;
-  await Promise.all(devices.map(d => d.vibrate(intensity).catch(() => {})));
+  if (devices.length === 0 || blocked()) return;
+  sendLevel(intensity);
 }
 
 export async function pulse(intensity, durationMs) {
-  if (devices.length === 0 || suppressed()) return;
+  if (devices.length === 0 || blocked()) return;
   if (vibeSeconds > 0) return;
   clearTimeout(stopTimer);
   // Win over any ambient loop (e.g. forfeit vibe) for the pulse's duration, so an
@@ -100,12 +162,13 @@ export async function pulse(intensity, durationMs) {
 }
 
 export function addVibeSeconds(n) {
-  if (suppressed()) return;
-  vibeSeconds = Math.max(0, vibeSeconds + n);
+  if (blocked()) return;
+  vibeEndAt = n >= 0 ? extendEnd(vibeEndAt, n) : Math.max(now(), vibeEndAt + n * 1000);
+  vibeSeconds = secsLeft(vibeEndAt);
   if (!vibeTickInterval) {
     vibe(1.0);
     vibeTickInterval = setInterval(() => {
-      vibeSeconds = Math.max(0, vibeSeconds - 0.1);
+      vibeSeconds = secsLeft(vibeEndAt);
       if (vibeSeconds <= 0) {
         clearInterval(vibeTickInterval);
         vibeTickInterval = null;
@@ -118,7 +181,7 @@ export function addVibeSeconds(n) {
 export const getVibeSeconds = () => vibeSeconds;
 
 export async function winPattern() {
-  if (devices.length === 0 || suppressed()) return;
+  if (devices.length === 0 || blocked()) return;
   for (const [i, t, d] of [[0.4, 0, 200], [0.7, 350, 200], [1.0, 700, 300]]) {
     patternTimeout(async () => {
       await vibe(i);
@@ -128,7 +191,7 @@ export async function winPattern() {
 }
 
 export async function losePattern() {
-  if (devices.length === 0 || suppressed()) return;
+  if (devices.length === 0 || blocked()) return;
   patternTimeout(() => vibe(0.3), 600);
   patternTimeout(() => stopAllDevices(), 1200);
   await vibe(0.6);
@@ -143,15 +206,43 @@ export async function getBattery() {
 }
 
 let forfeitSeconds = 0;
+let forfeitEndAt = 0;
 let forfeitIntensity = 1.0;
 let forfeitTickInterval = null;
 let _waveVibeMode = false;
 let _modeDriver = null;
 let _vibeTempo = 1;
+let _sharedTempo = null; // overrides _vibeTempo while a shared pattern is running
+
+// One pattern felt identically by several players (Mirror / mutual betrayal): every
+// client builds the same mode, at the same tempo, from the same seed — so even the
+// 'random' mode makes the same moves. Clients start a few ms apart; that drift is fine.
+export function setSharedPattern(mode, seed, tempo = 1) {
+  _drivePattern = null;
+  _waveVibeMode = true;
+  _sharedTempo = Math.max(0.5, Math.min(10, tempo));
+  _modeDriver = createVibeModeDriver(mode, makeRng(seed >>> 0));
+}
 
 export function setWaveVibeMode(enabled) {
+  _sharedTempo = null;
+  _drivePattern = null;
   _waveVibeMode = enabled;
   _modeDriver = enabled ? createVibeModeDriver(_getVibeMode()) : null;
+}
+
+// A remote driver's pattern choice, re-sent with every slider move. Re-creating the mode
+// driver each time restarted the pattern from its first beat on every drag event (a held
+// drag pinned e.g. Ramp at its bottom), so only switch when the choice actually changes.
+//   'wave'   → this player's own chosen pattern · 'pulse' → the Pulse pattern
+//   'steady' → flat level
+let _drivePattern = null;
+export function setDrivePattern(p) {
+  if (!['wave', 'pulse', 'steady'].includes(p) || p === _drivePattern) return;
+  _sharedTempo = null;
+  _drivePattern = p;
+  _waveVibeMode = p !== 'steady';
+  _modeDriver = p === 'steady' ? null : createVibeModeDriver(p === 'pulse' ? 'pulse' : _getVibeMode());
 }
 
 // Global speed multiplier applied to every pattern's internal clock — 1 = normal
@@ -165,16 +256,17 @@ export const getVibeTempo = () => _vibeTempo;
 
 function waveIntensity(base) {
   if (!_modeDriver) _modeDriver = createVibeModeDriver(_getVibeMode());
-  return Math.max(0, Math.min(1, _modeDriver.sample(100 * _vibeTempo, base)));
+  return Math.max(0, Math.min(1, _modeDriver.sample(100 * (_sharedTempo ?? _vibeTempo), base)));
 }
 
 export function startForfeitVibe(seconds) {
-  if (devices.length === 0 || suppressed()) return;
+  if (devices.length === 0 || blocked()) return;
+  forfeitEndAt = now() + seconds * 1000;
   forfeitSeconds = seconds;
-  vibe(forfeitIntensity);
+  vibe(_waveVibeMode ? waveIntensity(forfeitIntensity) : forfeitIntensity);
   if (forfeitTickInterval) clearInterval(forfeitTickInterval);
   forfeitTickInterval = setInterval(() => {
-    forfeitSeconds = Math.max(0, forfeitSeconds - 0.1);
+    forfeitSeconds = secsLeft(forfeitEndAt);
     if (forfeitSeconds <= 0) {
       clearInterval(forfeitTickInterval);
       forfeitTickInterval = null;
@@ -211,12 +303,13 @@ export function setForfeitIntensity(level) {
 }
 
 export function addForfeitSeconds(n) {
-  if (devices.length === 0 || suppressed()) return;
-  forfeitSeconds += n;
+  if (devices.length === 0 || blocked()) return;
+  forfeitEndAt = extendEnd(forfeitTickInterval ? forfeitEndAt : 0, n);
+  forfeitSeconds = secsLeft(forfeitEndAt);
   vibe(_waveVibeMode ? waveIntensity(forfeitIntensity) : forfeitIntensity);
   if (!forfeitTickInterval) {
     forfeitTickInterval = setInterval(() => {
-      forfeitSeconds = Math.max(0, forfeitSeconds - 0.1);
+      forfeitSeconds = secsLeft(forfeitEndAt);
       if (forfeitSeconds <= 0) {
         clearInterval(forfeitTickInterval);
         forfeitTickInterval = null;
@@ -232,27 +325,30 @@ export function addForfeitSeconds(n) {
   }
 }
 
-export const isForfeitActive = () => forfeitSeconds > 0;
-export const getForfeitSeconds = () => forfeitSeconds;
+export const isForfeitActive = () => !!forfeitTickInterval && secsLeft(forfeitEndAt) > 0;
+export const getForfeitSeconds = () => (forfeitTickInterval ? secsLeft(forfeitEndAt) : 0);
 
 export function pauseForfeitVibe() {
   if (forfeitTickInterval) { clearInterval(forfeitTickInterval); forfeitTickInterval = null; }
+  forfeitSeconds = 0; forfeitEndAt = 0;
   _waveVibeMode = false;
   stopAllDevices();
 }
 
 let shootVibeSeconds = 0;
+let shootEndAt = 0;
 let shootVibeIntensity = 0;
 let shootVibeInterval = null;
 
 export function addShootVibe(intensity, seconds) {
-  if (suppressed()) return;
-  shootVibeSeconds = Math.max(0, shootVibeSeconds + seconds);
+  if (blocked()) return;
+  shootEndAt = extendEnd(shootVibeInterval ? shootEndAt : 0, Math.max(0, seconds));
+  shootVibeSeconds = secsLeft(shootEndAt);
   shootVibeIntensity = Math.min(1, Math.max(0, intensity));
   if (!shootVibeInterval) {
     vibe(shootVibeIntensity);
     shootVibeInterval = setInterval(() => {
-      shootVibeSeconds = Math.max(0, shootVibeSeconds - 0.1);
+      shootVibeSeconds = secsLeft(shootEndAt);
       if (shootVibeSeconds <= 0) {
         clearInterval(shootVibeInterval); shootVibeInterval = null;
         stopAllDevices();
@@ -292,7 +388,7 @@ let _testPreviewBase = 0;
 // tempo) instead of a flat level — used by the lobby's Test Vibe overlay so the
 // pattern/tempo selectors there have something to preview.
 export function startTestPreview(base) {
-  if (suppressed()) return;
+  if (blocked()) return;
   _testPreviewBase = Math.max(0, Math.min(1, base));
   if (_testPreviewBase === 0) { stopTestPreview(); return; }
   setWaveVibeMode(true);
@@ -312,11 +408,16 @@ export function stopTestPreview() {
 }
 
 export function pauseHaptics() {
-  const saved = { vibeSeconds, forfeitSeconds, shootVibeSeconds };
+  const saved = {
+    vibeSeconds:      vibeTickInterval    ? secsLeft(vibeEndAt)    : 0,
+    forfeitSeconds:   forfeitTickInterval ? secsLeft(forfeitEndAt) : 0,
+    shootVibeSeconds: shootVibeInterval   ? secsLeft(shootEndAt)   : 0,
+  };
   if (vibeTickInterval)    { clearInterval(vibeTickInterval);    vibeTickInterval    = null; }
   if (forfeitTickInterval) { clearInterval(forfeitTickInterval); forfeitTickInterval = null; }
   if (shootVibeInterval)   { clearInterval(shootVibeInterval);   shootVibeInterval   = null; }
   vibeSeconds = 0; forfeitSeconds = 0; shootVibeSeconds = 0;
+  vibeEndAt = 0; forfeitEndAt = 0; shootEndAt = 0;
   stopAllDevices();
   return saved;
 }
@@ -348,7 +449,7 @@ let continuousInterval = null;
 // pattern is audible here too). Calling again while already running just updates the level —
 // the next 500ms tick picks it up, so a live slider can drive this without restarting it.
 export function startContinuousVibe(intensity) {
-  if (suppressed()) return;
+  if (blocked()) return;
   continuousLevel = Math.max(0, Math.min(1, intensity));
   if (!continuousInterval) {
     vibe(_waveVibeMode ? waveIntensity(continuousLevel) : continuousLevel);
@@ -370,7 +471,7 @@ export function stopContinuousVibe() {
 let _reckoningRamp = null;
 let _reckoningTail = null;
 export function triggerReckoning(postCumSeconds = 180) {
-  if (suppressed()) return;
+  if (blocked()) return;
   let lvl = 0.5;
   setWaveVibeMode(false);
   addShootVibe(lvl, 6);
@@ -409,12 +510,15 @@ function clearAllChannels() {
   vibeSeconds      = 0;
   forfeitSeconds   = 0;
   shootVibeSeconds = 0;
+  vibeEndAt = forfeitEndAt = shootEndAt = 0;
+  _drivePattern    = null;
   continuousLevel  = 0;
   _testPreviewBase = 0;
   _testLevel       = 0;
   _pendingIntensity = 0;
   missSpikeUntil   = 0;
   _waveVibeMode    = false;
+  _sharedTempo     = null;
 }
 
 export function stopAll() {
@@ -426,8 +530,8 @@ export function stopAll() {
 // window, and repeat the stop a few times in case a vibrate was already queued in the
 // Bluetooth stack ahead of it.
 let _panicStopTimers = [];
-export function panicStop(holdMs = 2000) {
-  suppressUntil = performance.now() + holdMs;
+export function panicStop(holdMs = PANIC_MIN_HOLD_MS) {
+  suppressUntil = Math.max(suppressUntil, performance.now() + holdMs);
   clearAllChannels();
   _panicStopTimers.forEach(clearTimeout);
   stopAllDevices();

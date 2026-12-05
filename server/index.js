@@ -319,6 +319,7 @@ wss.on('connection', (ws) => {
       const snlForfeitLines = Array.isArray(msg.snlForfeitLines) ? msg.snlForfeitLines.filter(c => typeof c === 'string').map(c => c.slice(0, 200)).slice(0, 100) : [];
       const snlAmbient = !!msg.snlAmbient;
       const snlTapOut = !!msg.snlTapOut;
+      const snlAiList = !!msg.snlAiList;
       const validMemModes = ['versus', 'solo', 'watched'];
       const memMode = validMemModes.includes(msg.memMode) ? msg.memMode : 'versus';
       const memForfeitLines = Array.isArray(msg.memForfeitLines) ? msg.memForfeitLines.filter(c => typeof c === 'string').map(c => c.slice(0, 200)).slice(0, 60) : [];
@@ -327,7 +328,7 @@ wss.on('connection', (ws) => {
       const memGridSize = validMemGridSizes.includes(msg.memGridSize) ? msg.memGridSize : '6x6';
       s.edgeMode = edgeMode;
       const guest2Name = s.guest2?.name ?? (cqBotEnabled ? 'Computer' : null);
-      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, unoSpecialPacks, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
+      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, unoSpecialPacks, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
       return;
     }
 
@@ -432,6 +433,7 @@ wss.on('connection', (ws) => {
         snlForfeitLines: Array.isArray(msg.snlForfeitLines) ? msg.snlForfeitLines.filter(c => typeof c === 'string').map(c => c.slice(0, 200)).slice(0, 100) : [],
         snlAmbient: !!msg.snlAmbient,
         snlTapOut: !!msg.snlTapOut,
+        snlAiList: !!msg.snlAiList,
         memMode: ['versus', 'solo', 'watched'].includes(msg.memMode) ? msg.memMode : 'versus',
         memForfeitLines: Array.isArray(msg.memForfeitLines) ? msg.memForfeitLines.filter(c => typeof c === 'string').map(c => c.slice(0, 200)).slice(0, 60) : [],
         memVibeDurations: Array.isArray(msg.memVibeDurations) ? msg.memVibeDurations.filter(n => Number.isFinite(n)).map(n => Math.max(1, Math.min(600, Math.round(n)))).slice(0, 30) : [],
@@ -1291,7 +1293,8 @@ wss.on('connection', (ws) => {
       const puId = typeof msg.puId === 'string' ? msg.puId.slice(0, 32) : '';
       const target = ['host', 'guest', 'guest2'].includes(msg.target) ? msg.target : null;
       const draw = !!msg.draw;
-      broadcast(s, { type: 'snl_powerup', role, puId, target, draw }, ws);
+      const give = !!msg.give; // Surrender T3: hand this powerup to `target`
+      broadcast(s, { type: 'snl_powerup', role, puId, target, draw, give }, ws);
       return;
     }
 
@@ -1360,12 +1363,46 @@ wss.on('connection', (ws) => {
       const driver = ['host', 'guest', 'guest2'].includes(msg.driver) ? msg.driver : null;
       const bottom = Number.isInteger(msg.bottom) ? msg.bottom : null;
       const top = Number.isInteger(msg.top) ? msg.top : null;
-      broadcast(s, { type: 'snl_vibe_start', role, secs, target, mirror: !!msg.mirror, victim: !!msg.victim, bottom, top, driver }, ws);
+      // claimId: a claimable vibe card being cashed in — every client drops it from its list.
+      const claimId = Number.isInteger(msg.claimId) ? msg.claimId : null;
+      const asRole = r => (['host', 'guest', 'guest2'].includes(r) ? r : null);
+      // alsoTarget: a 2nd victim the driver's slider also drives; mirrorCard: whose
+      // "mirror the next forfeit" card this used up; shared/owner: run it as one shared
+      // pattern (owner's mode) on every device that feels it.
+      broadcast(s, { type: 'snl_vibe_start', role, secs, target, mirror: !!msg.mirror, victim: !!msg.victim, bottom, top, driver, claimId,
+        alsoTarget: asRole(msg.alsoTarget), mirrorCard: asRole(msg.mirrorCard), owner: asRole(msg.owner), shared: !!msg.shared }, ws);
+      return;
+    }
+
+    if (msg.type === 'snl_edge_count' && Number.isInteger(msg.count) && Number.isInteger(msg.total)) {
+      broadcast(s, { type: 'snl_edge_count', role, count: Math.max(0, msg.count), total: Math.max(1, msg.total) }, ws);
+      return;
+    }
+
+    if (msg.type === 'snl_test_force') {
+      const target = ['host', 'guest', 'guest2'].includes(msg.target) ? msg.target : null;
+      const kind = ['card', 'snake', 'ladder', 'forfeit'].includes(msg.kind) ? msg.kind : 'card';
+      const deckPos = Number.isInteger(msg.deckPos) ? Math.max(0, msg.deckPos) : null;
+      if (target && (kind !== 'card' || deckPos !== null)) broadcast(s, { type: 'snl_test_force', role, target, kind, deckPos }, ws);
+      return;
+    }
+
+    if (msg.type === 'snl_pu_done') {
+      const byRole = ['host', 'guest', 'guest2'].includes(msg.byRole) ? msg.byRole : null;
+      const puId = typeof msg.puId === 'string' ? msg.puId.slice(0, 32) : '';
+      if (byRole && puId) broadcast(s, { type: 'snl_pu_done', byRole, puId }, ws);
       return;
     }
 
     if (msg.type === 'snl_finale_done') {
       broadcast(s, { type: 'snl_finale_done', role }, ws);
+      return;
+    }
+
+    // Endurance redraw vote — pure relay; every client counts the votes and redraws
+    // deterministically once all players have voted for the same key.
+    if (msg.type === 'snl_redraw_vote' && typeof msg.key === 'string') {
+      broadcast(s, { type: 'snl_redraw_vote', role, key: msg.key.slice(0, 40) }, ws);
       return;
     }
 

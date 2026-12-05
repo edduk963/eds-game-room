@@ -279,6 +279,7 @@ socket.addEventListener('begin', (ev) => {
   state.snlForfeitLines = ev.detail.snlForfeitLines || [];
   state.snlAmbient = !!ev.detail.snlAmbient;
   state.snlTapOut = !!ev.detail.snlTapOut;
+  state.snlAiList = !!ev.detail.snlAiList;
   state.memMode = ev.detail.memMode || 'versus';
   state.memForfeitLines = ev.detail.memForfeitLines || [];
   state.memVibeDurations = ev.detail.memVibeDurations || [];

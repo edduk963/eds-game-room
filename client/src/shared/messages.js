@@ -156,6 +156,10 @@ export const MSG = {
   SNL_VIBE_START:      'snl_vibe_start',
   SNL_ENDURANCE_OUT:   'snl_endurance_out',
   SNL_FINALE_DONE:     'snl_finale_done',
+  SNL_EDGE_COUNT:      'snl_edge_count',   // edge-card counter progress, for everyone to see
+  SNL_TEST_FORCE:      'snl_test_force',   // hidden test menu: force a player's next forfeit
+  SNL_PU_DONE:         'snl_pu_done',      // a played powerup's effect has been used up
+  SNL_REDRAW_VOTE:     'snl_redraw_vote',  // Endurance: vote to discard an AI card / joint forfeit
   MEM_FLIP:            'mem_flip',
   MEM_VIBE_TRIGGER:    'mem_vibe_trigger',
   MEM_VIBE_ADJUST:     'mem_vibe_adjust',
