@@ -7,7 +7,7 @@ import { initVibeModeBar } from '../vibeModeBar.js';
 import {
   generateBoard, rollFor, buildForfeitDeck, buildPowerupDeck,
   tierFor, vibeSeconds as calcVibeSeconds, resolveForfeitText, claimMinutes, cardRoll, pickJointForfeit, tileGridPos,
-  POWERUP_INFO, POWERUP_IDS, SELF_ONLY_POWERUP_IDS, warmStart, profileKey,
+  POWERUP_INFO, POWERUP_IDS, SELF_ONLY_POWERUP_IDS, warmStart, warmCardPositions, profileKey,
 } from '../game/snakesGame.js';
 
 let vibeModeBarInstance = null;
@@ -293,6 +293,7 @@ function renderClimber(root) {
   const redrawDone = new Set();       // keys already resolved (ignore late votes)
   const redrawHandlers = new Map();   // key → callback run once the vote passes
   const discardedPos = new Set();     // deck positions voted out — never drawn again
+  const drawnPos     = new Set();     // deck positions already drawn this cycle — each card comes up once
   let jointAttempt = 0;
   const jointDiscarded = [];
 
@@ -760,21 +761,33 @@ function renderClimber(root) {
   // forcedPos (test menu): skip ahead to the next draw index that lands on that deck card,
   // so every client still resolves it the normal way from the shared index.
   let ownDraws = 0;
+  // Every client records every draw (own via drawForfeit, others' via onForfeitDraw), so the
+  // set — and the reset once every live card has come up — stays identical everywhere.
+  function markDrawn(cardIndex) {
+    const len = forfeitDeck.length;
+    drawnPos.add(cardIndex % len);
+    for (let p = 0; p < len; p++) if (!discardedPos.has(p) && !drawnPos.has(p)) return;
+    drawnPos.clear(); // whole deck used — start a fresh pass (voted-out cards stay out)
+  }
   function drawForfeit(forcedPos = null) {
     if (forcedPos === null) {
       const w = warmStart(forfeitDeck, seed, state.myName, ownDraws);
       if (w >= 0) forcedPos = w;
       ownDraws++; // a hand-picked test card doesn't use up one of the early draws
     }
-    if (forcedPos !== null && discardedPos.has(forcedPos)) forcedPos = null;
+    const len = forfeitDeck.length;
+    const used = p => discardedPos.has(p) || drawnPos.has(p);
+    // A forced card (warm-up or test menu) that's already come up is ignored: normal draw.
+    if (forcedPos !== null && used(forcedPos)) forcedPos = null;
     let idx = forfeitIdx;
-    if (forcedPos !== null && forcedPos < forfeitDeck.length) {
-      while (idx % forfeitDeck.length !== forcedPos) idx++;
-    } else if (discardedPos.size < forfeitDeck.length) {
-      while (discardedPos.has(idx % forfeitDeck.length)) idx++;
+    if (forcedPos !== null && forcedPos < len) {
+      while (idx % len !== forcedPos) idx++;
+    } else if (discardedPos.size < len) {
+      while (used(idx % len)) idx++;
     }
     forfeitIdx = idx + 1;
-    return { card: forfeitDeck[idx % forfeitDeck.length] || forfeitDeck[0], idx };
+    markDrawn(idx);
+    return { card: forfeitDeck[idx % len] || forfeitDeck[0], idx };
   }
 
   // ── pickup ── every star hands out a powerup (until the shared deck runs dry); the
@@ -1690,6 +1703,7 @@ function renderClimber(root) {
     const { cardIndex, secs } = ev.detail;
     if (typeof cardIndex !== 'number') return;
     forfeitIdx = Math.max(forfeitIdx, cardIndex + 1);
+    markDrawn(cardIndex);
     // % length: the deck cycles — draws past the end used to be silently ignored here.
     const card = forfeitDeck[cardIndex % forfeitDeck.length];
     if (!card) return;
@@ -2001,6 +2015,7 @@ function renderClimber(root) {
   function openTestMenu() {
     if (testMenuEl) { testMenuEl.remove(); testMenuEl = null; return; }
     let target = roles.find(r => r !== role) || role;
+    const warmPos = warmCardPositions(forfeitDeck);
     testMenuEl = document.createElement('div');
     testMenuEl.className = 'snl-modal';
     testMenuEl.style.display = 'flex';
@@ -2020,8 +2035,12 @@ function renderClimber(root) {
         <div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px">${((isSolo || isWatched) ? SELF_ONLY_POWERUP_IDS : POWERUP_IDS).map(id =>
           `<button class="snl-btn-secondary snl-test-pu" data-id="${id}">${POWERUP_INFO[id]?.label || id}</button>`).join('')}</div>
         <div style="margin:4px 0 2px;font-weight:700">Next landing draws</div>
-        <div style="display:flex;flex-direction:column;gap:4px">${forfeitDeck.map((cd, i) => cd.category === 'custom' ? '' :
-          `<button class="snl-btn-secondary snl-test-card" data-i="${i}" style="text-align:left">[${cd.category} T${cd.tier}] ${escapeHtml(cd.text)}</button>`).join('')}</div>
+        <div style="display:flex;flex-direction:column;gap:4px">${[...warmPos, ...forfeitDeck.map((cd, i) => cd.category === 'custom' ? -1 : i).filter(i => i >= 0)].map(i => {
+          const cd = forfeitDeck[i];
+          const gone = drawnPos.has(i) || discardedPos.has(i);
+          const tag = cd.category === 'custom' ? '⭐ profile' : `${cd.category} T${cd.tier}`;
+          return `<button class="snl-btn-secondary snl-test-card" data-i="${i}" style="text-align:left" ${gone ? 'disabled' : ''}>[${tag}] ${escapeHtml(cd.text)}${gone ? ' — already drawn' : ''}</button>`;
+        }).join('')}</div>
         <button class="snl-btn-secondary" id="snl-test-close" style="margin-top:10px">Close</button>
       </div>`;
       testMenuEl.querySelectorAll('.snl-test-who').forEach(b => b.addEventListener('click', () => { target = b.dataset.r; paint(); }));

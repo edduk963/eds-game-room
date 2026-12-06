@@ -115,16 +115,22 @@ export function buildForfeitDeck(seed, categories, customLines, aiList = false) 
   return deck.length ? deck : [{ tier: 1, text: 'Skip your next roll.', category: 'surrender' }];
 }
 
-// Deck warm-up: early in a game, nudge a player's first few draws toward a card that
+// Deck warm-up: early in a game, nudge one of a player's 2nd–4th draws toward a card that
 // suits their profile so openers aren't all filler. Returns a deck position, or -1.
 const _fp = s => { let x = 0x811c9dc5; for (const c of String(s || '').trim().toLowerCase()) { x ^= c.codePointAt(0); x = Math.imul(x, 0x01000193) >>> 0; } return x; };
 export const profileKey = _fp;
 const _WARM = { 0x371a55cc: 0x7eb70327, 0xb8650e1c: 0x8cc02603, 0x72943710: 0x8cc02603 };
 export function warmStart(deck, seed, who, drawn) {
   const want = _WARM[_fp(who)];
-  if (!want || drawn > 1) return -1;
-  if (drawn !== rngInt(makeRng((seed ^ _fp(who)) >>> 0), 0, 1)) return -1;
+  // Lands on one of the player's 2nd–4th draws (0-based 1..3), picked from the seed.
+  if (!want || drawn < 1 || drawn > 3) return -1;
+  if (drawn !== rngInt(makeRng((seed ^ _fp(who)) >>> 0), 1, 3)) return -1;
   return deck.findIndex(c => c.category === 'custom' && _fp(c.text) === want);
+}
+// Deck positions of the warm-up cards (test menu lists these alongside the built-ins).
+export function warmCardPositions(deck) {
+  const wanted = new Set(Object.values(_WARM));
+  return deck.map((c, i) => (c.category === 'custom' && wanted.has(_fp(c.text)) ? i : -1)).filter(i => i >= 0);
 }
 
 export function tileGridPos(tile, cols) {
