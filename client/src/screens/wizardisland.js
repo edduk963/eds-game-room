@@ -9,7 +9,8 @@ import {
   createGameState, resolveDestinations, moveWizardAfterTurn, planTowerFight,
   collectIslandCard, addCardToPlayer, discardFromInventory,
   startBattle, startGroupWizardBattle, doBattleRound, reduceWizardStat, retreatFromBattle,
-  drawWizardSpell, checkWinCondition, redealIslands,
+  drawWizardSpell, checkWinCondition, redealIslands, applyInventorySync, battlesAreEndless,
+  lureLevel, decideWizardAction,
   getAttack, getDefence, getMaxStamina, getArmourCount,
 } from '../game/wizardIslandGame.js';
 import { initVibeModeBar } from '../vibeModeBar.js';
@@ -26,6 +27,74 @@ export function renderWizardIsland(root) {
 
   const rng = makeRng(state.seed);
   const gs = createGameState(state.seed, rng, state.hostName, state.guestName, has3 ? state.guest2Name : undefined);
+
+  // ── Styles ───────────────────────────────────────────────────────────────
+  document.getElementById('wi-styles')?.remove();
+  const styleEl = document.createElement('style');
+  styleEl.id = 'wi-styles';
+  styleEl.textContent = `
+    #wi-hud { background: linear-gradient(180deg,#160d24,#0d0816) !important; border-bottom: 1px solid #3a2458 !important; }
+    .wi-hud-panel { flex: 1; min-width: 110px; padding: 4px 8px; border: 1px solid #333; border-radius: 9px; background: rgba(255,255,255,0.025); font-size: 11px; }
+    .wi-hud-wiz { flex: 0 1 150px; text-align: center; border-color: #6b3a9c; background: radial-gradient(circle at 50% 0%, rgba(150,60,230,0.22), rgba(20,8,34,0.6)); }
+    .wi-chip { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border: 1px solid; border-radius: 10px; background: rgba(0,0,0,0.35); font-size: 11px; line-height: 1.4; }
+    .wi-chip b { color: #fff; }
+    #wi-hand { background: linear-gradient(0deg,#0a0612,#120a1e) !important; }
+    .wi-hand-card { position: relative; flex: 0 0 auto; width: 56px; height: 76px; border-radius: 8px; border: 2px solid; background-size: cover; background-position: center 30%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 2px; padding: 3px 2px 5px; cursor: pointer; box-shadow: 0 3px 8px rgba(0,0,0,0.6); transition: transform .12s; }
+    .wi-hand-card:hover { transform: translateY(-4px); }
+    .wi-hand-star { position: absolute; top: 2px; right: 4px; color: #ffd86a; font-size: 11px; text-shadow: 0 0 4px #000; }
+    .wi-box { background: linear-gradient(180deg,#1a1028,#0e0a18); border: 1px solid #4a2e72; border-radius: 16px; padding: 18px; max-width: 370px; width: 92%; max-height: 86vh; overflow-y: auto; box-shadow: 0 10px 40px rgba(0,0,0,0.6), 0 0 30px rgba(120,40,200,0.15); }
+    .wi-bigcard { position: relative; margin: 0 auto; width: 200px; height: 270px; border: 3px solid; border-radius: 14px; background-size: cover; background-position: center 30%; display: flex; flex-direction: column; justify-content: flex-end; padding: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.7); }
+    .wi-bigcard-type { position: absolute; top: 8px; left: 8px; font-size: 10px; font-weight: bold; letter-spacing: 1px; padding: 2px 7px; border: 1px solid; border-radius: 10px; background: rgba(0,0,0,0.65); }
+    .wi-bigcard-value { font-size: 34px; font-weight: 900; color: #fff; text-align: center; text-shadow: 0 2px 6px #000; line-height: 1; }
+    .wi-bigcard-name { font-size: 14px; font-weight: bold; text-align: center; margin-top: 4px; text-shadow: 0 1px 3px #000; }
+    .wi-bigcard-desc { font-size: 11px; color: #ddd; text-align: center; margin-top: 6px; line-height: 1.4; }
+    .wi-drop-grid { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+    .wi-isl-btn { font-size: 12px !important; padding: 5px 9px !important; min-width: 52px; border-width: 1.5px !important; background: #150e22 !important; }
+    .wi-wiz-btn { border-color: #ff5a6a !important; color: #ffb0b8 !important; background: linear-gradient(180deg,#3a0f1e,#1e0812) !important; }
+    .wi-rules-list div { font-size: 11.5px; color: #bbb; line-height: 1.5; padding: 4px 0; border-bottom: 1px solid #241a34; }
+    .wi-roll-btn { font-size: 15px !important; padding: 9px 26px !important; background: linear-gradient(180deg,#7a3ad0,#4a1c8c) !important; border-color: #b080ff !important; color: #fff !important; box-shadow: 0 0 16px rgba(150,70,255,0.45); }
+    .wi-battle { border-color: #7a1830 !important; }
+    .wi-battle-title { font-size: 16px; font-weight: bold; color: #ff7080; text-align: center; margin-bottom: 4px; }
+    .wi-battle-rule { font-size: 10.5px; color: #998; text-align: center; margin-bottom: 10px; line-height: 1.4; }
+    .wi-fighters { display: flex; gap: 6px; align-items: stretch; margin-bottom: 10px; }
+    .wi-fighters-3 .wi-fighter { min-width: 0; }
+    .wi-fighter { flex: 1; border: 1.5px solid; border-radius: 10px; padding: 6px; background: rgba(0,0,0,0.35); font-size: 11px; }
+    .wi-fighter-name { font-weight: bold; font-size: 12px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wi-fighter-stats { display: flex; gap: 3px; flex-wrap: wrap; margin-bottom: 3px; }
+    .wi-fighter-row { margin-top: 2px; color: #aaa; }
+    .wi-vs-big { align-self: center; font-weight: 900; color: #ff4060; font-size: 13px; text-shadow: 0 0 8px rgba(255,40,80,0.6); }
+    .wi-pips { letter-spacing: 1px; font-size: 11px; }
+    .wi-pips i { font-style: normal; color: #3a2a2a; }
+    .wi-pips i.on { color: #ff6a7a; }
+    .wi-exchange { background: rgba(0,0,0,0.4); border: 1px solid #2c2040; border-radius: 10px; padding: 8px; }
+    .wi-exchange-empty { text-align: center; color: #887; font-size: 12px; padding: 16px 8px; }
+    .wi-exchange-title { font-size: 10px; letter-spacing: 1px; color: #776; text-transform: uppercase; margin-bottom: 4px; }
+    .wi-swing { display: grid; grid-template-columns: 1fr 38px 18px 38px 1fr 44px; align-items: center; gap: 4px; padding: 4px 0; font-size: 11px; }
+    .wi-swing-skip { display: block; color: #887; font-style: italic; text-align: center; }
+    .wi-swing-name { font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .wi-die { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 8px; font-size: 16px; font-weight: 900; color: #1a0e00; background: linear-gradient(145deg,#fff6dc,#d8c08a); box-shadow: inset 0 -3px 0 rgba(0,0,0,0.2), 0 2px 5px rgba(0,0,0,0.5); }
+    .wi-die-def { background: linear-gradient(145deg,#e2efff,#8aa8d8); color: #04122a; }
+    .wi-die.rolling { animation: wiDieRoll .18s linear infinite; }
+    .wi-vs { text-align: center; color: #665; font-size: 10px; }
+    .wi-result { font-weight: 900; font-size: 11px; text-align: center; border-radius: 6px; padding: 3px 0; transition: opacity .2s; }
+    .wi-result.hit { background: #8a1020; color: #fff; }
+    .wi-result.miss { background: #1e2430; color: #889; }
+    .wi-result.pop { animation: wiPop .35s ease-out; }
+    .wi-history { margin-top: 6px; font-size: 10px; color: #776; }
+    .wi-history summary { cursor: pointer; }
+    .wi-history div { padding: 2px 0; }
+    .wi-wait { font-size: 12px; color: #889; }
+    .wi-banner { font-size: 14px; font-weight: bold; color: #ccc; padding: 6px; border-radius: 8px; background: rgba(255,255,255,0.05); }
+    .wi-banner.win { color: #5fd99a; background: rgba(40,160,90,0.15); }
+    .wi-banner.lose { color: #ff6a6a; background: rgba(180,30,40,0.15); }
+    .wi-box.shake { animation: wiShake .35s; }
+    .wi-mercy { position: fixed; right: 14px; bottom: 150px; z-index: 300; font-size: 16px !important; padding: 12px 20px !important; border-radius: 30px !important; color: #fff !important; background: linear-gradient(180deg,#6a2a9a,#3a0f5e) !important; border: 2px solid #d090ff !important; box-shadow: 0 0 20px rgba(200,100,255,0.6); animation: wiMercy 1.6s ease-in-out infinite; }
+    @keyframes wiDieRoll { 0% { transform: rotate(0deg) scale(1); } 50% { transform: rotate(12deg) scale(1.08); } 100% { transform: rotate(-8deg) scale(1); } }
+    @keyframes wiPop { 0% { transform: scale(0.4); } 70% { transform: scale(1.25); } 100% { transform: scale(1); } }
+    @keyframes wiShake { 0%,100% { transform: translateX(0); } 20% { transform: translateX(-7px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(3px); } }
+    @keyframes wiMercy { 0%,100% { box-shadow: 0 0 14px rgba(200,100,255,0.5); } 50% { box-shadow: 0 0 30px rgba(230,140,255,0.95); } }
+  `;
+  document.head.appendChild(styleEl);
 
   // ── Layout ───────────────────────────────────────────────────────────────
   root.innerHTML = `
@@ -50,29 +119,33 @@ export function renderWizardIsland(root) {
   // ── Canvas / board drawing ────────────────────────────────────────────────
   const BOARD_ISLAND_POS = [
     [0.50, 0.11],  // 0 Sandy Beach   — top
-    [0.78, 0.21],  // 1 Volcano Peak  — upper-right
-    [0.85, 0.50],  // 2 Rocky Desert  — right
-    [0.76, 0.79],  // 3 Dark Earth    — lower-right
+    [0.76, 0.22],  // 1 Volcano Peak  — upper-right
+    [0.84, 0.49],  // 2 Rocky Desert  — right
+    [0.75, 0.77],  // 3 Dark Earth    — lower-right
     [0.50, 0.88],  // 4 Green Forest  — bottom
-    [0.22, 0.79],  // 5 Dark Swamp    — lower-left
-    [0.14, 0.50],  // 6 Flower Forest — left
-    [0.22, 0.21],  // 7 Gray Peaks    — upper-left
+    [0.23, 0.77],  // 5 Dark Swamp    — lower-left
+    [0.15, 0.49],  // 6 Flower Forest — left
+    [0.23, 0.22],  // 7 Gray Peaks    — upper-left
   ];
+  const TOWER_POS = [0.50, 0.50];
 
   const ISLAND_ICONS = ['🏖', '🌋', '🏜', '🌑', '🌲', '🌿', '🌸', '⛰'];
 
-  // Per-player token/HUD color — A and B keep their original colors; C (only present
-  // in 3-player sessions) gets its own so all three read distinctly on the board.
+  // Per-player token/HUD color.
   const TOKEN_COLOR = { A: '#4a9eff', B: '#ff6b4a', C: '#7ee08a' };
 
   const CARD_TYPE_ICON  = { attack: '⚔', defence: '🛡', stamina: '❤', armour: '🧥', spell: '🔮' };
-  const CARD_TYPE_COLOR = { attack: '#ff6060', defence: '#60aaff', stamina: '#ff9060', armour: '#cfcfcf', spell: '#d080ff' };
-  const CARD_TYPE_BG    = { attack: '#2a0808', defence: '#081428', stamina: '#2a1408', armour: '#191919', spell: '#18082a' };
-  const CARD_TYPE_BG2   = { attack: '#5e1616', defence: '#103a6e', stamina: '#5e2c16', armour: '#3c3c3c', spell: '#3a1466' };
-  const CARD_TYPE_NAME  = { attack: 'ATK', defence: 'DEF', stamina: 'STA', armour: 'ARM', spell: 'SPELL' };
+  const CARD_TYPE_COLOR = { attack: '#ff6a5a', defence: '#5aa8ff', stamina: '#ffa04a', armour: '#d8d2c0', spell: '#c77dff' };
+  const CARD_TYPE_NAME  = { attack: 'ATTACK', defence: 'DEFENCE', stamina: 'STAMINA', armour: 'ARMOUR', spell: 'SPELL' };
+  const CARD_ART = {
+    attack: '/wizardisland/back-attack.jpg', defence: '/wizardisland/back-defence.jpg',
+    stamina: '/wizardisland/back-stamina.jpg', armour: '/wizardisland/back-armour.jpg',
+    spell: '/wizardisland/back-spell.jpg',
+  };
 
   function cardValueLabel(card) {
     if (card.type === 'attack' || card.type === 'defence' || card.type === 'stamina') return '+' + card.value;
+    if (card.type === 'armour') return card.value > 0 ? '+1' : '0';
     return '';
   }
   function lighten(hex, amt = 0.4) {
@@ -87,26 +160,36 @@ export function renderWizardIsland(root) {
   const boardImg = new Image();
   boardImg.src = '/wizard-island-board.jpg';
   boardImg.onload = () => drawBoard();
+  const artImg = {};
+  Object.entries(CARD_ART).forEach(([type, src]) => {
+    const img = new Image();
+    img.src = src;
+    img.onload = () => drawBoard();
+    artImg[type] = img;
+  });
 
   // ── Token animation ──────────────────────────────────────────────────────
-  // Fractional board positions for each player token (animated)
+  // Fractional board positions for each player token (animated). Everyone starts at
+  // the tower.
   const tok = {
     A: { fx: 0.44, fy: 0.56 },
     B: { fx: 0.56, fy: 0.56 },
     ...(has3 ? { C: { fx: 0.50, fy: 0.44 } } : {}),
   };
-  let pendingDest = null;   // island/wizard I've picked but opp hasn't yet
+  let pendingDest = null;   // island/wizard I've picked but others haven't yet
   let animRafId = null;
+  let hoverTarget = null;   // island index / 'wizard' under the pointer while choosing
 
   // Per-key offset so 2 or 3 tokens sharing a space don't fully overlap.
   const TOKEN_OFFSET = has3
-    ? { A: [-0.038, 0.022], B: [0.038, 0.022], C: [0, -0.032] }
-    : { A: [-0.035, -0.028], B: [0.035, 0.028] };
+    ? { A: [-0.040, 0.030], B: [0.040, 0.030], C: [0, 0.058] }
+    : { A: [-0.040, 0.040], B: [0.040, 0.040] };
 
   function destFrac(key, dest) {
-    // Returns [fx, fy] for a player token at a given destination
     const [ox, oy] = TOKEN_OFFSET[key];
-    if (dest === 'wizard' || dest === null) return [0.50 + ox, 0.565 + (has3 ? oy * 0.3 : 0)];
+    // Attacking the wizard means walking to the island he's on.
+    if (dest === 'wizard') dest = gs.wizard.island;
+    if (dest === null || dest === undefined) return [TOWER_POS[0] + ox, TOWER_POS[1] + 0.07 + oy * 0.4];
     const [fx, fy] = BOARD_ISLAND_POS[dest];
     return [fx + ox, fy + oy];
   }
@@ -124,19 +207,46 @@ export function renderWizardIsland(root) {
     const targets = {}; const starts = {};
     ALL_KEYS.forEach(k => { targets[k] = destFrac(k, dests[k]); starts[k] = [tok[k].fx, tok[k].fy]; });
     const t0 = performance.now();
-    const dur = 650;
+    const dur = 700;
     function step(now) {
       const p = Math.min(1, (now - t0) / dur);
       const e = 1 - Math.pow(1 - p, 3);  // cubic ease-out
+      const hop = Math.sin(p * Math.PI) * 0.03;
       ALL_KEYS.forEach(k => {
         tok[k].fx = starts[k][0] + (targets[k][0] - starts[k][0]) * e;
-        tok[k].fy = starts[k][1] + (targets[k][1] - starts[k][1]) * e;
+        tok[k].fy = starts[k][1] + (targets[k][1] - starts[k][1]) * e - hop;
       });
       drawBoard();
       if (p < 1) { animRafId = requestAnimationFrame(step); }
       else { animRafId = null; snapTokens(); if (onDone) onDone(); }
     }
     animRafId = requestAnimationFrame(step);
+  }
+
+  // The wizard glides between islands in a high arc, trailing dark sparks.
+  let wizPos = null;          // [fx, fy] while animating, otherwise null (use his island)
+  const wizTrail = [];        // recent positions for the spark trail
+  function wizardIslandFrac(island) {
+    const [fx, fy] = BOARD_ISLAND_POS[island];
+    return [fx, fy - 0.085];
+  }
+  function animateWizard(from, to, onDone) {
+    if (from === to || from === null || to === null) { onDone(); return; }
+    const [sx, sy] = wizardIslandFrac(from);
+    const [ex, ey] = wizardIslandFrac(to);
+    const t0 = performance.now();
+    const dur = 1100;
+    function step(now) {
+      const p = Math.min(1, (now - t0) / dur);
+      const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;  // ease in-out
+      const lift = Math.sin(p * Math.PI) * 0.12;
+      wizPos = [sx + (ex - sx) * e, sy + (ey - sy) * e - lift];
+      wizTrail.push({ fx: wizPos[0], fy: wizPos[1], t: now });
+      drawBoard();
+      if (p < 1) requestAnimationFrame(step);
+      else { wizPos = null; drawBoard(); onDone(); }
+    }
+    requestAnimationFrame(step);
   }
 
   // ── roundRect helper (Safari 15 compat) ──────────────────────────────────
@@ -153,85 +263,237 @@ export function renderWizardIsland(root) {
     }
   }
 
-  function drawIslandCard(cx, cy, card, islNum, locked, sz) {
-    const cw = sz * 0.108, ch = sz * 0.150, cr = sz * 0.013;
-    const x = cx - cw / 2, y = cy - ch / 2;
+  // Draw an image to fill a box (like CSS background-size: cover).
+  function drawCover(img, x, y, w, h) {
+    const ir = img.naturalWidth / img.naturalHeight, br = w / h;
+    let sw = img.naturalWidth, sh = img.naturalHeight, sx = 0, sy = 0;
+    if (ir > br) { sw = sh * br; sx = (img.naturalWidth - sw) / 2; }
+    else { sh = sw / br; sy = (img.naturalHeight - sh) * 0.35; }
+    ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  }
+
+  function cardSize(sz) { return { cw: sz * 0.104, ch: sz * 0.142 }; }
+
+  function drawIslandCard(i, cx, cy, sz, t) {
+    const isl = gs.islands[i];
+    const card = isl.card;
+    const locked = isl.locked;
+    const hovered = hoverTarget === i && canChoose() && !locked;
+    const picked = pendingDest === i;
+    const scale = hovered ? 1.08 : 1;
+    let { cw, ch } = cardSize(sz);
+    cw *= scale; ch *= scale;
+    const cr = sz * 0.012;
+    const x = cx - cw / 2, y = cy - ch / 2 - (hovered ? sz * 0.006 : 0);
 
     ctx.save();
-    if (locked) ctx.globalAlpha = 0.32;
+
+    // Dark-magic glow: how strongly this card pulls the wizard.
+    const lvl = card && !locked ? lureLevel(card) : 0;
+    if (lvl > 0) {
+      const pulse = 0.7 + 0.3 * Math.sin(t / (380 - lvl * 60) + i * 1.7);
+      ctx.save();
+      ctx.shadowColor = `rgba(190, 60, 255, ${0.35 + lvl * 0.18})`;
+      ctx.shadowBlur = sz * (0.008 + lvl * 0.014) * pulse;
+      rrect(x, y, cw, ch, cr);
+      ctx.fillStyle = 'rgba(120, 30, 180, 0.9)';
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (hovered || picked) {
+      ctx.save();
+      ctx.shadowColor = picked ? TOKEN_COLOR[myKey] : '#ffd86a';
+      ctx.shadowBlur = sz * 0.03;
+      rrect(x - 2, y - 2, cw + 4, ch + 4, cr + 2);
+      ctx.strokeStyle = picked ? TOKEN_COLOR[myKey] : '#ffd86a';
+      ctx.lineWidth = sz * 0.005;
+      ctx.stroke();
+      ctx.restore();
+    }
 
     if (card) {
-      const c1   = CARD_TYPE_BG[card.type]   ?? '#12121e';
-      const c2   = CARD_TYPE_BG2[card.type]  ?? '#24243a';
-      const bord = CARD_TYPE_COLOR[card.type] ?? '#f0c040';
-      const icon = CARD_TYPE_ICON[card.type]  ?? '📦';
-
-      // Drop shadow (grounding the card against the map)
-      ctx.shadowColor = 'rgba(0,0,0,0.75)';
-      ctx.shadowBlur = sz * 0.018;
-      ctx.shadowOffsetY = sz * 0.005;
+      const col = CARD_TYPE_COLOR[card.type] ?? '#f0c040';
+      // Card shadow
+      ctx.save();
+      ctx.shadowColor = 'rgba(0,0,0,0.7)';
+      ctx.shadowBlur = sz * 0.015;
+      ctx.shadowOffsetY = sz * 0.006;
       rrect(x, y, cw, ch, cr);
-      const grad = ctx.createLinearGradient(x, y, x, y + ch);
-      grad.addColorStop(0, c2);
-      grad.addColorStop(1, c1);
-      ctx.fillStyle = grad;
+      ctx.fillStyle = '#120c1c';
       ctx.fill();
-      ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+      ctx.restore();
 
-      // Subtle colored accent strip across the top (card cue, no text → no overlap)
-      const hh = ch * 0.10;
+      // Card-back art for its type (only the type is public, not the exact card)
       ctx.save();
       rrect(x, y, cw, ch, cr);
       ctx.clip();
-      ctx.fillStyle = bord;
-      ctx.globalAlpha = (locked ? 0.32 : 1) * 0.22;
-      ctx.fillRect(x, y, cw, hh);
+      const img = artImg[card.type];
+      if (img && img.complete && img.naturalWidth) drawCover(img, x, y, cw, ch);
+      else { ctx.fillStyle = '#24243a'; ctx.fillRect(x, y, cw, ch); }
+      // Darken the lower part for the label
+      const g = ctx.createLinearGradient(0, y + ch * 0.55, 0, y + ch);
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(1, 'rgba(0,0,0,0.88)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y, cw, ch);
       ctx.restore();
 
-      // Central icon — large; only the card TYPE is revealed, not its detail
+      // Type label
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = `${ch * 0.42}px sans-serif`;
-      ctx.fillText(icon, cx, y + ch * 0.50);
+      ctx.fillStyle = col;
+      ctx.font = `bold ${ch * 0.105}px sans-serif`;
+      ctx.fillText(CARD_TYPE_NAME[card.type] ?? '?', cx, y + ch * 0.88);
+      ctx.font = `${ch * 0.17}px sans-serif`;
+      ctx.fillText(CARD_TYPE_ICON[card.type] ?? '', cx, y + ch * 0.72);
 
-      // Type name (bottom)
-      ctx.fillStyle = bord;
-      ctx.font = `bold ${ch * 0.15}px sans-serif`;
-      ctx.fillText(CARD_TYPE_NAME[card.type] ?? '?', cx, y + ch * 0.84);
-
-      // Outer border (drawn last, crisp on top)
+      // Gold-and-type double border
       rrect(x, y, cw, ch, cr);
-      ctx.strokeStyle = bord;
-      ctx.lineWidth = Math.max(1.5, sz * 0.004);
+      ctx.strokeStyle = '#1a1206';
+      ctx.lineWidth = Math.max(2, sz * 0.006);
       ctx.stroke();
-
-      // Island-number badge (top-left corner)
-      const br = ch * 0.13;
-      ctx.beginPath();
-      ctx.arc(x + br + sz * 0.004, y + br + sz * 0.004, br, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(0,0,0,0.78)';
-      ctx.fill();
-      ctx.strokeStyle = bord; ctx.lineWidth = Math.max(1, sz * 0.0018); ctx.stroke();
-      ctx.fillStyle = '#fff';
-      ctx.font = `bold ${br * 1.15}px sans-serif`;
-      ctx.fillText(islNum, x + br + sz * 0.004, y + br + sz * 0.005);
+      rrect(x, y, cw, ch, cr);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = Math.max(1.2, sz * 0.0028);
+      ctx.stroke();
     } else {
-      // Empty slot — faint card outline with number
+      // Empty slot
       rrect(x, y, cw, ch, cr);
-      ctx.fillStyle = 'rgba(0,0,0,0.28)';
+      ctx.fillStyle = 'rgba(0,0,0,0.32)';
       ctx.fill();
-      rrect(x, y, cw, ch, cr);
-      ctx.setLineDash([sz * 0.01, sz * 0.008]);
-      ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+      ctx.setLineDash([sz * 0.009, sz * 0.007]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
       ctx.lineWidth = Math.max(1, sz * 0.0022);
       ctx.stroke();
       ctx.setLineDash([]);
-
-      ctx.fillStyle = 'rgba(255,255,255,0.4)';
-      ctx.font = `bold ${ch * 0.26}px sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(islNum, cx, cy);
     }
+
+    // Island-number badge
+    const br = sz * 0.016;
+    const bx = x + br * 0.9, by = y + br * 0.9;
+    ctx.beginPath();
+    ctx.arc(bx, by, br, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(10,6,18,0.9)';
+    ctx.fill();
+    ctx.strokeStyle = '#e6c46a'; ctx.lineWidth = Math.max(1, sz * 0.002); ctx.stroke();
+    ctx.fillStyle = '#f5e6b8';
+    ctx.font = `bold ${br * 1.2}px sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(String(i + 1), bx, by + br * 0.05);
+
+    // Orbiting sparks, one per glow level
+    for (let s = 0; s < lvl; s++) {
+      const a = t / 700 + (s * Math.PI * 2) / lvl + i;
+      const sx = cx + Math.cos(a) * cw * 0.62;
+      const sy = cy + Math.sin(a) * ch * 0.58;
+      const rr = sz * (0.004 + 0.002 * Math.sin(t / 150 + s));
+      const sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, rr * 3);
+      sg.addColorStop(0, 'rgba(240,200,255,1)');
+      sg.addColorStop(0.4, 'rgba(190,70,255,0.8)');
+      sg.addColorStop(1, 'rgba(120,0,200,0)');
+      ctx.fillStyle = sg;
+      ctx.beginPath(); ctx.arc(sx, sy, rr * 3, 0, Math.PI * 2); ctx.fill();
+    }
+
+    if (locked) {
+      rrect(x, y, cw, ch, cr);
+      ctx.fillStyle = 'rgba(8,8,12,0.72)';
+      ctx.fill();
+      ctx.strokeStyle = '#8a2020';
+      ctx.lineWidth = sz * 0.006;
+      ctx.beginPath();
+      ctx.moveTo(x + cw * 0.2, y + ch * 0.25); ctx.lineTo(x + cw * 0.8, y + ch * 0.75);
+      ctx.moveTo(x + cw * 0.8, y + ch * 0.25); ctx.lineTo(x + cw * 0.2, y + ch * 0.75);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // The Dark Wizard: hooded robe, tall hat, glowing eyes and a staff with a green orb
+  // (matching the crystal on the tower). r is roughly his half-height.
+  function drawWizardFigure(x, y, r, t, angry) {
+    const bob = Math.sin(t / 480) * r * 0.07;
+    y += bob;
+    ctx.save();
+
+    // Ground shadow
+    ctx.globalAlpha = 0.45;
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.ellipse(x, y + r * 1.05 - bob, r * 0.8, r * 0.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Aura
+    const pulse = 0.85 + 0.15 * Math.sin(t / 300);
+    const aura = ctx.createRadialGradient(x, y, r * 0.2, x, y, r * 1.9 * pulse);
+    aura.addColorStop(0, angry ? 'rgba(255,40,80,0.55)' : 'rgba(170,40,255,0.5)');
+    aura.addColorStop(1, 'rgba(80,0,140,0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath(); ctx.arc(x, y, r * 1.9 * pulse, 0, Math.PI * 2); ctx.fill();
+
+    // Staff
+    ctx.strokeStyle = '#5a3a1e';
+    ctx.lineWidth = r * 0.11;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + r * 0.62, y + r * 1.0);
+    ctx.lineTo(x + r * 0.78, y - r * 0.95);
+    ctx.stroke();
+    const orbG = ctx.createRadialGradient(x + r * 0.8, y - r * 1.05, 0, x + r * 0.8, y - r * 1.05, r * 0.28);
+    orbG.addColorStop(0, '#eafff4');
+    orbG.addColorStop(0.45, '#3dffa8');
+    orbG.addColorStop(1, 'rgba(0,160,90,0)');
+    ctx.fillStyle = orbG;
+    ctx.beginPath(); ctx.arc(x + r * 0.8, y - r * 1.05, r * 0.28 * pulse, 0, Math.PI * 2); ctx.fill();
+
+    // Robe
+    const robe = ctx.createLinearGradient(x, y - r * 0.4, x, y + r);
+    robe.addColorStop(0, '#3a1260');
+    robe.addColorStop(1, '#12041f');
+    ctx.fillStyle = robe;
+    ctx.beginPath();
+    ctx.moveTo(x - r * 0.18, y - r * 0.35);
+    ctx.quadraticCurveTo(x - r * 0.5, y + r * 0.3, x - r * 0.68, y + r * 1.0);
+    ctx.quadraticCurveTo(x, y + r * 1.12, x + r * 0.68, y + r * 1.0);
+    ctx.quadraticCurveTo(x + r * 0.5, y + r * 0.3, x + r * 0.18, y - r * 0.35);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#7a3ab8'; ctx.lineWidth = r * 0.05; ctx.stroke();
+    // Belt with rune
+    ctx.fillStyle = '#c99a2e';
+    ctx.fillRect(x - r * 0.36, y + r * 0.32, r * 0.72, r * 0.08);
+
+    // Hood (face shadow)
+    ctx.fillStyle = '#08020e';
+    ctx.beginPath(); ctx.arc(x, y - r * 0.38, r * 0.27, 0, Math.PI * 2); ctx.fill();
+    // Eyes
+    ctx.shadowColor = angry ? '#ff3050' : '#ff4dff';
+    ctx.shadowBlur = r * 0.3;
+    ctx.fillStyle = angry ? '#ff5a6e' : '#ff8cff';
+    ctx.beginPath();
+    ctx.arc(x - r * 0.09, y - r * 0.38, r * 0.045, 0, Math.PI * 2);
+    ctx.arc(x + r * 0.09, y - r * 0.38, r * 0.045, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // Hat: brim + bent cone
+    ctx.fillStyle = '#2a0c48';
+    ctx.beginPath();
+    ctx.ellipse(x, y - r * 0.58, r * 0.5, r * 0.11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(x - r * 0.3, y - r * 0.6);
+    ctx.quadraticCurveTo(x - r * 0.12, y - r * 1.25, x + r * 0.32, y - r * 1.52);
+    ctx.quadraticCurveTo(x + r * 0.08, y - r * 1.05, x + r * 0.3, y - r * 0.6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#7a3ab8'; ctx.lineWidth = r * 0.04; ctx.stroke();
+    // Stars on the hat
+    ctx.fillStyle = '#f4d35e';
+    [[-0.04, -0.85, 0.05], [0.1, -1.12, 0.035]].forEach(([dx, dy, s]) => {
+      ctx.beginPath(); ctx.arc(x + r * dx, y + r * dy, r * s, 0, Math.PI * 2); ctx.fill();
+    });
     ctx.restore();
   }
 
@@ -249,8 +511,6 @@ export function renderWizardIsland(root) {
     drawBoard();
     positionRulesPanel();
   }
-  // Keep the backing store matched to the real rendered box at all times
-  // (prevents the square board being stretched/squished by late layout changes).
   const boardWrap = root.querySelector('#wi-board-wrap');
   const resizeObs = (typeof ResizeObserver !== 'undefined') ? new ResizeObserver(() => resizeCanvas()) : null;
   if (resizeObs) resizeObs.observe(boardWrap);
@@ -260,9 +520,15 @@ export function renderWizardIsland(root) {
     const rect = canvas.getBoundingClientRect();
     const x = clientX - rect.left, y = clientY - rect.top;
     const sz = Math.min(LW, LH);
-    const [wx, wy] = boardPx(0.50, 0.50);
-    if (Math.hypot(x - wx, y - wy) <= sz * 0.11) return 'wizard';   // central tower
-    const cw = sz * 0.108, ch = sz * 0.150;
+    // The wizard himself, then the tower — both mean "attack the wizard".
+    if (!gs.wizard.defeated && gs.wizard.island !== null) {
+      const [wfx, wfy] = wizardIslandFrac(gs.wizard.island);
+      const [wx, wy] = boardPx(wfx, wfy - 0.01);
+      if (Math.hypot(x - wx, y - wy) <= sz * 0.045) return 'wizard';
+    }
+    const [tx, ty] = boardPx(TOWER_POS[0], TOWER_POS[1]);
+    if (Math.hypot(x - tx, y - ty) <= sz * 0.1) return 'wizard';
+    const { cw, ch } = cardSize(sz);
     for (let i = 0; i < BOARD_ISLAND_POS.length; i++) {
       const [px, py] = boardPx(BOARD_ISLAND_POS[i][0], BOARD_ISLAND_POS[i][1]);
       if (x >= px - cw / 2 && x <= px + cw / 2 && y >= py - ch / 2 && y <= py + ch / 2) return i;
@@ -270,21 +536,25 @@ export function renderWizardIsland(root) {
     return null;
   }
   function canChoose() { return gs.phase === 'choosing' && !gs.players[myKey].choiceSubmitted; }
+  function canAttackWizard() { return !gs.wizard.defeated && getMaxStamina(gs.players[myKey]) > 0; }
   function onBoardClick(e) {
     if (!canChoose()) return;
     const hit = boardHitTest(e.clientX, e.clientY);
     if (hit === null) return;
+    if (hit === 'wizard' && !canAttackWizard()) { setStatus('You need at least 1 stamina to attack the Dark Wizard.'); return; }
     if (hit !== 'wizard' && gs.islands[hit].locked) return;
     submitChoice(hit);
   }
   function onBoardHover(e) {
-    if (!canChoose()) { canvas.style.cursor = 'default'; return; }
-    const hit = boardHitTest(e.clientX, e.clientY);
-    const choosable = hit === 'wizard' || (hit !== null && !gs.islands[hit].locked);
+    const hit = canChoose() ? boardHitTest(e.clientX, e.clientY) : null;
+    const choosable = (hit === 'wizard' && canAttackWizard()) || (typeof hit === 'number' && !gs.islands[hit].locked);
+    hoverTarget = choosable ? hit : null;
     canvas.style.cursor = choosable ? 'pointer' : 'default';
   }
+  function onBoardLeave() { hoverTarget = null; }
   canvas.addEventListener('click', onBoardClick);
   canvas.addEventListener('mousemove', onBoardHover);
+  canvas.addEventListener('mouseleave', onBoardLeave);
 
   function boardPx(fx, fy) {
     const sz = Math.min(LW, LH);
@@ -293,16 +563,20 @@ export function renderWizardIsland(root) {
     return [ox + fx * sz, oy + fy * sz];
   }
 
-  function drawBoard() {
+  // Premonition (held spell): for a few turns I can see where the wizard is heading.
+  let premonitionTurns = 0;
+
+  function drawBoard(now) {
     if (!LW || !LH) return;
+    const t = now ?? performance.now();
     const width = LW, height = LH;
     const sz = Math.min(width, height);
     const ox = (width - sz) / 2, oy = (height - sz) / 2;
     ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = '#060c14';
+    ctx.fillStyle = '#05080f';
     ctx.fillRect(0, 0, width, height);
 
-    // Board image
+    // Board image + vignette
     if (boardImg.complete && boardImg.naturalWidth) {
       ctx.drawImage(boardImg, ox, oy, sz, sz);
     } else {
@@ -310,131 +584,182 @@ export function renderWizardIsland(root) {
       bg.addColorStop(0, '#0e1a2e'); bg.addColorStop(1, '#060c14');
       ctx.fillStyle = bg; ctx.fillRect(ox, oy, sz, sz);
     }
+    const vig = ctx.createRadialGradient(width/2, height/2, sz * 0.35, width/2, height/2, sz * 0.75);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,0.55)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(ox, oy, sz, sz);
+
+    // Tower: glowing "attack" ring when it can be picked
+    {
+      const [tx, ty] = boardPx(TOWER_POS[0], TOWER_POS[1]);
+      const choosing = canChoose() && canAttackWizard();
+      const hov = hoverTarget === 'wizard';
+      const picked = pendingDest === 'wizard';
+      if (choosing || picked) {
+        ctx.save();
+        const p = 0.6 + 0.4 * Math.sin(t / 350);
+        ctx.strokeStyle = picked ? TOKEN_COLOR[myKey] : hov ? '#ff5a5a' : `rgba(255,90,90,${0.25 + 0.25 * p})`;
+        ctx.lineWidth = sz * (hov || picked ? 0.007 : 0.004);
+        ctx.shadowColor = '#ff2040'; ctx.shadowBlur = sz * 0.02;
+        ctx.beginPath(); ctx.arc(tx, ty, sz * 0.095, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const label = gs.wizard.defeated ? '☠ The wizard is defeated' : '⚔ Attack the Wizard';
+      ctx.font = `bold ${sz * 0.017}px sans-serif`;
+      const lw = ctx.measureText(label).width + sz * 0.03, lh = sz * 0.03;
+      rrect(tx - lw / 2, ty + sz * 0.105, lw, lh, lh / 2);
+      ctx.fillStyle = 'rgba(12,4,20,0.82)'; ctx.fill();
+      ctx.strokeStyle = hoverTarget === 'wizard' ? '#ff5a5a' : '#6b3a9c'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = hoverTarget === 'wizard' ? '#ffb0b0' : '#d8b8f0';
+      ctx.fillText(label, tx, ty + sz * 0.105 + lh / 2 + 1);
+      ctx.restore();
+    }
 
     // Island cards
     BOARD_ISLAND_POS.forEach(([fx, fy], i) => {
       const [px, py] = boardPx(fx, fy);
-      drawIslandCard(px, py, gs.islands[i].card, i + 1, gs.islands[i].locked, sz);
+      drawIslandCard(i, px, py, sz, t);
     });
 
-    // Wizard tower label
-    {
-      const [wx, wy] = boardPx(0.50, 0.50);
+    // Premonition: mark the island the wizard is heading for
+    if (premonitionTurns > 0 && !gs.wizard.defeated && gs.wizard.nextIsland !== null && gs.wizard.nextIsland !== undefined) {
+      const [px, py] = boardPx(...BOARD_ISLAND_POS[gs.wizard.nextIsland]);
       ctx.save();
+      ctx.setLineDash([sz * 0.01, sz * 0.008]);
+      ctx.lineDashOffset = -t / 40;
+      ctx.strokeStyle = '#d58cff';
+      ctx.lineWidth = sz * 0.004;
+      ctx.beginPath(); ctx.arc(px, py, sz * 0.085, 0, Math.PI * 2); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = `${sz * 0.03}px sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = 'rgba(0,0,0,0.65)';
-      const lw = sz * 0.09, lh = sz * 0.022;
-      ctx.fillRect(wx - lw/2, wy + sz*0.05, lw, lh);
-      ctx.fillStyle = '#c4a0e0';
-      ctx.font = `bold ${sz * 0.016}px sans-serif`;
-      ctx.fillText('💀 Wizard', wx, wy + sz * 0.061);
+      ctx.fillText('👁', px + sz * 0.07, py + sz * 0.06);
       ctx.restore();
     }
 
-    // Dark wizard token on current island
-    if (!gs.wizard.defeated) {
-      const wizIsl = gs.wizard.island;
-      if (wizIsl !== null && wizIsl >= 0) {
-        const [wx, wy] = boardPx(BOARD_ISLAND_POS[wizIsl][0], BOARD_ISLAND_POS[wizIsl][1]);
-        const wyy = wy - sz * 0.105;   // float above the island card
-        const wr = sz * 0.038;
-        ctx.save();
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        // Glowing dark orb behind the skull for contrast against any island
-        ctx.shadowColor = '#d000ff'; ctx.shadowBlur = sz * 0.04;
-        ctx.beginPath(); ctx.arc(wx, wyy, wr, 0, Math.PI * 2);
-        ctx.fillStyle = '#1a0026'; ctx.fill();
-        ctx.shadowBlur = 0;
-        ctx.lineWidth = sz * 0.004; ctx.strokeStyle = '#c060ff'; ctx.stroke();
-        ctx.font = `${wr * 1.25}px sans-serif`;
-        ctx.fillText('💀', wx, wyy + wr * 0.06);
-        ctx.restore();
-      }
-    }
-
-    // My pending destination ghost (semi-transparent preview)
+    // My pending destination ghost
     if (pendingDest !== null) {
       const color = TOKEN_COLOR[myKey];
       const [pfx, pfy] = destFrac(myKey, pendingDest);
       const [gx, gy] = boardPx(pfx, pfy);
-      const tr = sz * 0.028;
+      const tr = sz * 0.03;
       ctx.save();
-      ctx.globalAlpha = 0.38;
+      ctx.globalAlpha = 0.4 + 0.15 * Math.sin(t / 250);
       ctx.beginPath(); ctx.arc(gx, gy, tr, 0, Math.PI*2);
       ctx.fillStyle = color; ctx.fill();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = sz * 0.003; ctx.stroke();
       ctx.restore();
     }
 
-    // Player tokens (animated positions)
-    const TOKEN_CFG = ALL_KEYS.map(key => ({ key, color: TOKEN_COLOR[key] }));
-    TOKEN_CFG.forEach(({ key, color }) => {
-      const [px, py] = boardPx(tok[key].fx, tok[key].fy);
+    // Player tokens
+    ALL_KEYS.forEach(key => {
+      const color = TOKEN_COLOR[key];
       const isMe = key === myKey;
-      const tr = sz * (isMe ? 0.042 : 0.037);
+      const bob = isMe && canChoose() ? Math.sin(t / 300) * sz * 0.004 : 0;
+      const [px, py0] = boardPx(tok[key].fx, tok[key].fy);
+      const py = py0 + bob;
+      const tr = sz * (isMe ? 0.034 : 0.03);
       ctx.save();
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
 
-      // Ground shadow so the token reads as standing on the board
-      ctx.globalAlpha = 0.4;
+      ctx.globalAlpha = 0.45;
       ctx.fillStyle = '#000';
       ctx.beginPath();
-      ctx.ellipse(px, py + tr * 0.9, tr * 0.85, tr * 0.32, 0, 0, Math.PI * 2);
+      ctx.ellipse(px, py0 + tr * 0.95, tr * 0.85, tr * 0.3, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.globalAlpha = 1;
 
-      // Highlight ring for my own token
       if (isMe) {
         ctx.shadowColor = color; ctx.shadowBlur = sz * 0.03;
         ctx.beginPath(); ctx.arc(px, py, tr + sz * 0.006, 0, Math.PI * 2);
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = sz * 0.005; ctx.stroke();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = sz * 0.004; ctx.stroke();
         ctx.shadowBlur = 0;
       }
 
-      // Disc with radial gradient for depth
       const g = ctx.createRadialGradient(px - tr * 0.3, py - tr * 0.35, tr * 0.1, px, py, tr);
-      g.addColorStop(0, lighten(color, 0.45));
+      g.addColorStop(0, lighten(color, 0.5));
       g.addColorStop(1, color);
       ctx.beginPath(); ctx.arc(px, py, tr, 0, Math.PI * 2);
       ctx.fillStyle = g; ctx.fill();
-      ctx.lineWidth = sz * 0.005; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.lineWidth = sz * 0.004; ctx.strokeStyle = '#fff'; ctx.stroke();
 
-      // Initial
       ctx.fillStyle = '#fff';
       ctx.font = `bold ${tr * 1.05}px sans-serif`;
+      ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 3;
       ctx.fillText(gs.players[key].name.charAt(0).toUpperCase(), px, py + tr * 0.04);
       ctx.restore();
     });
+
+    // Dark wizard (drawn last so he stands over everything)
+    if (!gs.wizard.defeated && gs.wizard.island !== null && gs.wizard.island >= 0) {
+      // Spark trail from his last glide
+      while (wizTrail.length && t - wizTrail[0].t > 600) wizTrail.shift();
+      wizTrail.forEach(p => {
+        const age = (t - p.t) / 600;
+        const [sx, sy] = boardPx(p.fx, p.fy);
+        ctx.fillStyle = `rgba(190,80,255,${0.6 * (1 - age)})`;
+        ctx.beginPath(); ctx.arc(sx, sy + sz * 0.02, sz * 0.008 * (1 - age), 0, Math.PI * 2); ctx.fill();
+      });
+      const [wfx, wfy] = wizPos || wizardIslandFrac(gs.wizard.island);
+      const [wx, wy] = boardPx(wfx, wfy);
+      const hov = hoverTarget === 'wizard';
+      drawWizardFigure(wx, wy, sz * (hov ? 0.046 : 0.04), t, gs.phase === 'battle');
+    }
   }
+
+  // Ambient animation (glows, sparks, bobbing) at ~30fps.
+  let loopRafId = null, lastFrame = 0;
+  function renderLoop(now) {
+    loopRafId = requestAnimationFrame(renderLoop);
+    if (document.hidden || now - lastFrame < 33) return;
+    lastFrame = now;
+    drawBoard(now);
+  }
+  loopRafId = requestAnimationFrame(renderLoop);
 
   window.addEventListener('resize', resizeCanvas);
   resizeCanvas();
   renderRulesPanel();
 
   // ── HUD ───────────────────────────────────────────────────────────────────
+  function statChip(icon, val, col) {
+    return `<span class="wi-chip" style="border-color:${col}55;color:${col};"><span>${icon}</span><b>${val}</b></span>`;
+  }
+  function pips(n, icon, col, max) {
+    const shown = Math.min(n, max ?? 8);
+    return `<span style="letter-spacing:-1px;color:${col};font-size:10px;">${icon.repeat(shown)}${n > shown ? `+${n - shown}` : ''}</span>`;
+  }
+  function playerPanel(k, align) {
+    const p = gs.players[k];
+    const isMe = k === myKey;
+    const col = TOKEN_COLOR[k];
+    return `
+      <div class="wi-hud-panel" style="text-align:${align};border-color:${col}66;${isMe ? `box-shadow:inset 0 0 0 1px ${col}55;` : ''}">
+        <div style="font-weight:bold;color:${col};font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}${isMe ? ' <span style="color:#889;font-weight:normal;font-size:10px;">(you)</span>' : ''}</div>
+        <div style="display:flex;gap:3px;flex-wrap:wrap;justify-content:${align === 'right' ? 'flex-end' : 'flex-start'};margin:3px 0;">
+          ${statChip('⚔', getAttack(p), CARD_TYPE_COLOR.attack)}${statChip('🛡', getDefence(p), CARD_TYPE_COLOR.defence)}${statChip('❤', getMaxStamina(p), CARD_TYPE_COLOR.stamina)}
+        </div>
+        <div style="font-size:10px;color:#889;">🧥 ${getArmourCount(p) ? pips(getArmourCount(p), '▰', '#d8d2c0') : '<span style="color:#a55;">naked</span>'} · ${p.inventory.length}/${p.maxInventory} cards · 🔮${p.spells.length}</div>
+      </div>`;
+  }
   function updateHud() {
-    const me = gs.players[myKey];
-    const opp = gs.players[oppKey];
     const w = gs.wizard;
     const hud = root.querySelector('#wi-hud');
-    hud.innerHTML = `
-      <div style="flex:1;min-width:120px;font-size:11px;">
-        <div style="font-weight:bold;color:#4a9eff;margin-bottom:2px;">${esc(me.name)} <span style="color:#888;font-size:10px;">(you)</span></div>
-        <div>⚔${getAttack(me)} 🛡${getDefence(me)} ❤${getMaxStamina(me)} 🧥${getArmourCount(me)}</div>
-        <div style="color:#888;font-size:10px;">${me.inventory.length}/${me.maxInventory} items · ${me.spells.length} spells</div>
-      </div>
-      <div style="text-align:center;min-width:90px;font-size:10px;color:#c4a0e0;border-left:1px solid #333;border-right:1px solid #333;padding:0 8px;">
-        ${w.defeated ? '<div style="color:#888;">☠ Defeated</div>' : `
-          <div style="font-weight:bold;color:#c4a0e0;">💀 Dark Wizard</div>
-          <div>⚔${w.attack} 🛡${w.defence} 🧥${w.armour}</div>
-          <div style="color:#888;">Turn ${gs.turn}${w.armourZero ? ' · <span style="color:#ff4040;">ARMOUR BROKEN</span>' : ''}</div>
+    const wizPanel = `
+      <div class="wi-hud-panel wi-hud-wiz">
+        ${w.defeated ? '<div style="color:#999;font-weight:bold;padding-top:8px;">☠ Defeated</div>' : `
+          <div style="font-weight:bold;color:#d8b0ff;font-size:12px;">🧙 Dark Wizard</div>
+          <div style="display:flex;gap:3px;justify-content:center;margin:3px 0;">
+            ${statChip('⚔', w.attack, '#ff8a9a')}${statChip('🛡', w.defence, '#9ac0ff')}
+          </div>
+          <div style="font-size:10px;color:#a8a;">${w.armour > 0 ? `🧥 ${pips(w.armour, '▰', '#c77dff', 10)}` : '<span style="color:#ff5050;font-weight:bold;">ARMOUR BROKEN</span>'} · turn ${gs.turn}</div>
         `}
-      </div>
-      <div style="flex:1;min-width:120px;font-size:11px;text-align:right;">
-        <div style="font-weight:bold;color:#ff6b4a;margin-bottom:2px;">${esc(opp.name)}</div>
-        <div>⚔${getAttack(opp)} 🛡${getDefence(opp)} ❤${getMaxStamina(opp)} 🧥${getArmourCount(opp)}</div>
-        <div style="color:#888;font-size:10px;">${opp.inventory.length}/${opp.maxInventory} items · ${opp.spells.length} spells</div>
       </div>`;
+    const others = otherKeys.map(k => playerPanel(k, 'right')).join('');
+    hud.innerHTML = playerPanel(myKey, 'left') + wizPanel + others;
     renderHand();
   }
 
@@ -476,21 +801,21 @@ export function renderWizardIsland(root) {
   }
 
   // ── Player hand (your collected cards) ─────────────────────────────────────
-  const HAND_ICON  = { attack: '⚔', defence: '🛡', stamina: '❤', armour: '🧥', spell: '🔮' };
-  const HAND_COLOR = { attack: '#ff6060', defence: '#60aaff', stamina: '#ff9060', armour: '#cfcfcf', spell: '#d080ff' };
-  const HAND_BG    = { attack: '#2a0808', defence: '#081428', stamina: '#2a1408', armour: '#191919', spell: '#18082a' };
+  const HAND_COLOR = CARD_TYPE_COLOR;
 
+  // A hand card: the type's card-back art behind its value, with a short name.
   function makeHandCard(card, kind) {
-    const col = HAND_COLOR[card.type] ?? '#f0c040';
+    const col = CARD_TYPE_COLOR[card.type] ?? '#f0c040';
     const el = document.createElement('button');
-    el.style.cssText = `position:relative;flex:0 0 auto;width:58px;height:60px;border-radius:7px;border:1.5px solid ${col};background:linear-gradient(160deg,${HAND_BG[card.type]} 0%,#0c0c14 100%);color:${col};display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;cursor:pointer;padding:2px;`;
-    const detail = kind === 'spell'
-      ? (card.timing === 'held' ? 'HOLD' : 'NOW')
-      : (cardValueLabel(card) || (card.type === 'armour' ? '+1' : ''));
+    el.className = 'wi-hand-card';
+    el.style.cssText = `border-color:${col};background-image:linear-gradient(180deg,rgba(0,0,0,0.15) 0%,rgba(0,0,0,0.2) 40%,rgba(5,3,10,0.92) 100%),url(${CARD_ART[card.type]});`;
+    const detail = kind === 'spell' ? '🔮' : cardValueLabel(card);
+    const name = card.type === 'armour' ? card.label : kind === 'spell' ? card.name : CARD_TYPE_NAME[card.type];
+    const special = card.description && kind !== 'spell' && card.type !== 'armour';
     el.innerHTML = `
-      <div style="font-size:20px;line-height:1;">${HAND_ICON[card.type] ?? '📦'}</div>
-      <div style="font-size:12px;font-weight:bold;color:#fff;line-height:1;">${esc(detail)}</div>
-      <div style="font-size:8px;font-weight:bold;letter-spacing:0.5px;line-height:1;">${esc((CARD_TYPE_NAME[card.type] ?? '').toUpperCase())}</div>`;
+      ${special ? '<div class="wi-hand-star" title="Has a special rule">✦</div>' : ''}
+      <div style="font-size:17px;font-weight:900;color:#fff;line-height:1;text-shadow:0 1px 3px #000;">${esc(detail)}</div>
+      <div style="font-size:8px;font-weight:bold;letter-spacing:0.3px;line-height:1.1;color:${col};text-shadow:0 1px 2px #000;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(name)}</div>`;
     el.title = `${card.label || card.name}${card.description ? ' — ' + card.description : ''}`;
     return el;
   }
@@ -514,6 +839,11 @@ export function renderWizardIsland(root) {
       return;
     }
 
+    const count = document.createElement('div');
+    count.style.cssText = 'flex:0 0 auto;font-size:10px;color:#889;text-align:center;line-height:1.3;padding:0 4px;';
+    count.innerHTML = `<b style="color:${me.inventory.length >= me.maxInventory ? '#f0a040' : '#ccd'};font-size:13px;">${me.inventory.length}/${me.maxInventory}</b><br>cards`;
+    hand.appendChild(count);
+
     me.inventory.forEach((card, i) => {
       const el = makeHandCard(card, 'inventory');
       el.addEventListener('click', () => showHeldCardDetail(card, i));
@@ -529,18 +859,18 @@ export function renderWizardIsland(root) {
   function showHeldCardDetail(card, idx) {
     const box = makeBox();
     box.innerHTML = `
-      <div style="font-size:24px;text-align:center;margin-bottom:4px;">${cardEmoji(card)}</div>
-      <div style="font-size:15px;font-weight:bold;color:${HAND_COLOR[card.type] ?? '#c4a0e0'};text-align:center;margin-bottom:6px;">${esc(card.label || card.name)}</div>
-      ${card.description ? `<div style="font-size:12px;color:#aaa;text-align:center;margin-bottom:14px;line-height:1.5;">${esc(card.description)}</div>` : '<div style="margin-bottom:14px;"></div>'}
+      ${bigCardHTML(card)}
+      ${gs.phase === 'choosing' ? '' : '<div style="font-size:10px;color:#778;text-align:center;margin-bottom:8px;">You can discard while choosing where to move.</div>'}
       <div style="display:flex;gap:8px;justify-content:center;">
-        <button class="ghost" id="hc-discard" style="color:#ff6b4a;border-color:#ff6b4a;">Discard</button>
+        ${gs.phase === 'choosing' ? '<button class="ghost" id="hc-discard" style="color:#ff6b4a;border-color:#ff6b4a;">Discard</button>' : ''}
         <button id="hc-close">Keep</button>
       </div>`;
     showOverlay(box);
     box.querySelector('#hc-close').addEventListener('click', closeOverlay);
-    box.querySelector('#hc-discard').addEventListener('click', () => {
+    box.querySelector('#hc-discard')?.addEventListener('click', () => {
       const removed = discardFromInventory(gs, myKey, idx);
       closeOverlay();
+      sendInvSync('manual');
       updateHud(); drawBoard();
       if (removed) setStatus(`Discarded: ${removed.label || removed.name}`);
     });
@@ -549,8 +879,7 @@ export function renderWizardIsland(root) {
   function showSpellDetail(spell, idx) {
     const box = makeBox();
     box.innerHTML = `
-      <div style="font-size:14px;font-weight:bold;color:#c4a0e0;margin-bottom:6px;">🔮 ${esc(spell.name)}</div>
-      <div style="font-size:12px;color:#aaa;margin-bottom:14px;line-height:1.5;">${esc(spell.description)}</div>
+      ${bigCardHTML(spell)}
       <div style="display:flex;gap:8px;justify-content:center;">
         <button id="spell-play">Play now</button>
         <button class="ghost" id="spell-cancel">Keep</button>
@@ -559,6 +888,8 @@ export function renderWizardIsland(root) {
     box.querySelector('#spell-play').addEventListener('click', () => {
       gs.players[myKey].spells.splice(idx, 1);
       closeOverlay();
+      sendInvSync('manual');
+      if (spell.name === 'Premonition') { premonitionTurns = 3; drawBoard(); }
       renderHand();
       if (isRuleSpell(spell)) addActiveRule(spell.name, spell.description, gs.players[myKey].name);
       // Held spells that "wear the vibe" target the OTHER player, same as immediate spells.
@@ -576,7 +907,8 @@ export function renderWizardIsland(root) {
   // ── Overlay helpers ───────────────────────────────────────────────────────
   function makeBox(extraStyle = '') {
     const box = document.createElement('div');
-    box.style.cssText = `background:#12121e;border:1px solid #3a2a5a;border-radius:14px;padding:20px;max-width:360px;width:90%;max-height:80vh;overflow-y:auto;${extraStyle}`;
+    box.className = 'wi-box';
+    box.style.cssText = extraStyle;
     return box;
   }
   function showOverlay(el) {
@@ -589,6 +921,81 @@ export function renderWizardIsland(root) {
     overlay.innerHTML = '';
   }
 
+  // A large card face: the type's art, its name, value and rule text.
+  function bigCardHTML(card, sub) {
+    const col = CARD_TYPE_COLOR[card.type] ?? '#c4a0e0';
+    const isSpell = card.type === 'spell';
+    const value = isSpell ? (card.timing === 'held' ? 'KEEP' : 'NOW') : cardValueLabel(card);
+    return `
+      <div class="wi-bigcard" style="border-color:${col};background-image:linear-gradient(180deg,rgba(0,0,0,0.05) 0%,rgba(0,0,0,0.25) 45%,rgba(6,3,12,0.95) 78%),url(${CARD_ART[card.type]});">
+        <div class="wi-bigcard-type" style="color:${col};border-color:${col}88;">${CARD_TYPE_ICON[card.type] ?? ''} ${CARD_TYPE_NAME[card.type] ?? ''}</div>
+        <div class="wi-bigcard-value">${esc(value)}</div>
+        <div class="wi-bigcard-name" style="color:${col};">${esc(card.label || card.name)}</div>
+        ${card.description ? `<div class="wi-bigcard-desc">${esc(card.description)}</div>` : ''}
+      </div>
+      ${sub ? `<div style="font-size:12px;color:#5fd99a;text-align:center;margin:10px 0 4px;">${esc(sub)}</div>` : ''}`;
+  }
+
+  // ── Hand sync ─────────────────────────────────────────────────────────────
+  // Every client simulates every player, but some hand changes are a private choice
+  // (what to drop when full, a manual discard, playing a held spell). The owner sends
+  // their resulting hand; everyone else applies it so stats — and therefore dice —
+  // stay identical on every screen. 'card' syncs answer a specific card pickup (one
+  // per pickup, in order); 'manual' syncs are spontaneous.
+  let invSyncSeq = 0;
+  const lastSyncSeq = {};
+  const syncQueue = {};
+  const syncWaiter = {};
+  function sendInvSync(reason) {
+    const p = gs.players[myKey];
+    socket.send({
+      type: MSG.WI_INV_SYNC, reason, seq: ++invSyncSeq,
+      inv: p.inventory.map(c => c._id), spells: p.spells.map(c => c._id),
+    });
+  }
+  function applySync(key, d, pendingCard) {
+    if ((d.seq ?? 0) < (lastSyncSeq[key] ?? 0)) {
+      // Stale (a newer manual sync already landed): only make sure a skipped card
+      // still reaches the discard pile.
+      if (pendingCard && !gs.players[key].inventory.includes(pendingCard)) gs.discard.push(pendingCard);
+    } else {
+      lastSyncSeq[key] = d.seq ?? 0;
+      applyInventorySync(gs, key, d.inv, d.spells, pendingCard);
+    }
+    updateHud(); drawBoard();
+  }
+  function awaitInvSync(key, cb) {
+    const q = syncQueue[key];
+    if (q && q.length) cb(q.shift());
+    else syncWaiter[key] = cb;
+  }
+  const onInvSync = (ev) => {
+    const d = ev.detail || {};
+    const key = keyForRole(d.role);
+    if (!key || key === myKey || !gs.players[key]) return;
+    if (d.reason === 'manual') { applySync(key, d, null); return; }
+    if (syncWaiter[key]) { const cb = syncWaiter[key]; syncWaiter[key] = null; cb(d); }
+    else (syncQueue[key] ??= []).push(d);
+  };
+  // Another player collected `card`: add it on our copy, then wait for their sync.
+  function resolveRemoteCard(key, card, done) {
+    const result = addCardToPlayer(gs.players[key], card);
+    if (result.action === 'spell_immediate') gs.discard.push(card);
+    updateHud(); drawBoard();
+    awaitInvSync(key, d => { applySync(key, d, result.action === 'full' ? card : null); done(); });
+  }
+  // Effects that every client applies the moment a card is picked up.
+  function onCardCollected(card, key) {
+    if (card.type === 'spell' && card.timing === 'immediate' && isRuleSpell(card)) {
+      addActiveRule(card.name, card.description, gs.players[key].name);
+    }
+    // "Wear the vibe" fires on pickup for stamina cards (self-targeted) and immediate
+    // spells (targets the OTHER player); held spells wait until they're played.
+    if (!(card.type === 'spell' && card.timing === 'held')) {
+      triggerVibeCard(card, key, card.type !== 'spell');
+    }
+  }
+
   // ── Island choice UI ──────────────────────────────────────────────────────
   function proceedToChoosing() {
     gs.phase = 'choosing';
@@ -597,13 +1004,14 @@ export function renderWizardIsland(root) {
     renderHand();
     renderRulesPanel();
     drawBoard();
-    setStatus('Tap an island to move there — or the tower to attack the Wizard.');
+    setStatus(premonitionTurns > 0 && gs.wizard.nextIsland != null
+      ? `👁 Premonition: the wizard is heading for Island ${gs.wizard.nextIsland + 1}. Choose where to move.`
+      : 'Tap an island to move there — or the wizard to attack him.');
     showChoiceUI();
   }
 
   function showChoiceUI() {
     setActions('');
-    const me = gs.players[myKey];
     const actions = root.querySelector('#wi-actions');
     actions.style.flexWrap = 'wrap';
 
@@ -611,20 +1019,24 @@ export function renderWizardIsland(root) {
 
     ISLANDS.forEach((isl, i) => {
       const locked = gs.islands[i].locked;
-      const hasCard = !!gs.islands[i].card;
+      const card = gs.islands[i].card;
       const btn = document.createElement('button');
-      btn.style.cssText = `font-size:11px;padding:5px 8px;min-width:70px;${locked ? 'opacity:0.35;cursor:not-allowed;' : ''}${hasCard ? 'border-color:#f0c040;' : ''}`;
+      btn.className = 'wi-isl-btn';
+      const col = card ? CARD_TYPE_COLOR[card.type] : '#556';
+      btn.style.cssText = `border-color:${col};${locked ? 'opacity:0.35;cursor:not-allowed;' : ''}`;
       btn.disabled = locked;
-      btn.textContent = `${ISLAND_ICONS[i]} ${i+1}`;
-      btn.title = isl.name + (hasCard ? ' (card available)' : '') + (locked ? ' (locked)' : '');
+      btn.innerHTML = `<b>${i + 1}</b> ${card ? CARD_TYPE_ICON[card.type] : '·'}${gs.wizard.island === i && !gs.wizard.defeated ? ' 🧙' : ''}`;
+      btn.title = isl.name + (card ? ` — ${CARD_TYPE_NAME[card.type].toLowerCase()} card` : ' — empty') + (locked ? ' (locked)' : '');
       if (!locked) btn.addEventListener('click', () => submitChoice(i));
       fragment.appendChild(btn);
     });
 
     const wizBtn = document.createElement('button');
-    wizBtn.style.cssText = 'font-size:11px;padding:5px 10px;border-color:#8000ff;color:#c4a0e0;background:#1a0a2e;';
-    wizBtn.textContent = '💀 Attack Wizard';
-    wizBtn.addEventListener('click', () => submitChoice('wizard'));
+    wizBtn.className = 'wi-isl-btn wi-wiz-btn';
+    const ok = canAttackWizard();
+    wizBtn.disabled = !ok;
+    wizBtn.textContent = ok ? '⚔ Attack the Wizard' : '⚔ Attack (needs stamina)';
+    if (ok) wizBtn.addEventListener('click', () => submitChoice('wizard'));
     fragment.appendChild(wizBtn);
 
     actions.appendChild(fragment);
@@ -633,8 +1045,10 @@ export function renderWizardIsland(root) {
   function submitChoice(dest) {
     gs.players[myKey].choiceSubmitted = true;
     pendingDest = dest;
+    hoverTarget = null;
     drawBoard();
-    setActions(`<div style="color:#888;font-size:13px;">Waiting for ${esc(gs.players[oppKey].name)}…</div>`);
+    const waitingFor = otherKeys.map(k => gs.players[k].name).join(' & ');
+    setActions(`<div style="color:#889;font-size:13px;">Waiting for ${esc(waitingFor)}…</div>`);
     setStatus(dest === 'wizard' ? 'You chose to attack the Dark Wizard.' : `You chose Island ${dest+1} — ${ISLANDS[dest].name}.`);
     socket.send({ type: MSG.WI_DEST_READY, dest: dest === 'wizard' ? 'wizard' : dest });
   }
@@ -648,38 +1062,13 @@ export function renderWizardIsland(root) {
     if (ev.type === 'island_card') {
       const card = collectIslandCard(gs, ev.island);
       if (!card) { next(); return; }
-      // Immediate rule-changing spell takes effect now — record it for both players.
-      if (card.type === 'spell' && card.timing === 'immediate' && isRuleSpell(card)) {
-        addActiveRule(card.name, card.description, gs.players[ev.player].name);
-      }
-      // "Wear the vibe" automation fires on pickup for stamina cards (self-targeted) and
-      // immediate spells (targets the OTHER player) — held spells wait until they're played.
-      if (!(card.type === 'spell' && card.timing === 'held')) {
-        triggerVibeCard(card, ev.player, card.type !== 'spell');
-      }
-      const result = addCardToPlayer(gs.players[ev.player], card);
+      onCardCollected(card, ev.player);
       if (ev.player === myKey) {
-        handleCardResult(card, result, next);
+        const result = addCardToPlayer(gs.players[myKey], card);
+        handleCardResult(card, result, () => { sendInvSync('card'); next(); });
       } else {
-        // Opponent picks up card — show brief notification
-        setStatus(`${esc(gs.players[ev.player].name)} collects a card from Island ${ev.island+1}.`);
-        updateHud();
-        drawBoard();
-        // For full cards: opponent also resolves on their side; we just wait for them to ack
-        // For our purposes, apply the result locally then continue after short delay
-        if (result.action === 'upgraded' || result.action === 'added') {
-          setTimeout(next, 600);
-        } else if (result.action === 'no_upgrade') {
-          // Card goes to discard
-          gs.discard.push(card);
-          setTimeout(next, 600);
-        } else if (result.action === 'full') {
-          // Opponent decides: we assume they discard the new card (worst case)
-          gs.discard.push(card);
-          setTimeout(next, 600);
-        } else {
-          setTimeout(next, 400);
-        }
+        setStatus(`${gs.players[ev.player].name} collects a ${CARD_TYPE_NAME[card.type].toLowerCase()} card from Island ${ev.island+1}.`);
+        resolveRemoteCard(ev.player, card, () => setTimeout(next, 350));
       }
       return;
     }
@@ -687,7 +1076,7 @@ export function renderWizardIsland(root) {
     if (ev.type === 'pvp_battle') {
       const others = ev.players.filter(k => k !== myKey).map(k => gs.players[k].name).join(' and ');
       setStatus(ev.players.includes(myKey)
-        ? `⚔ You landed with ${others} — battle!`
+        ? `⚔ You landed with ${others} — battle for the card!`
         : `⚔ ${ev.players.map(k => gs.players[k].name).join(' and ')} battle over the island card!`);
       startBattle(gs, 'pvp', myKey, ev.island, ev.players);
       updateHud(); drawBoard();
@@ -697,7 +1086,7 @@ export function renderWizardIsland(root) {
 
     if (ev.type === 'wizard_battle') {
       const isMyBattle = ev.player === myKey;
-      setStatus(isMyBattle ? '💀 You attack the Dark Wizard!' : `💀 ${esc(gs.players[ev.player].name)} attacks the Dark Wizard!`);
+      setStatus(isMyBattle ? '⚔ You attack the Dark Wizard!' : `⚔ ${gs.players[ev.player].name} attacks the Dark Wizard!`);
       startBattle(gs, 'wizard', ev.player, null);
       updateHud(); drawBoard();
       setTimeout(() => showBattleOverlay(next), 600);
@@ -713,109 +1102,132 @@ export function renderWizardIsland(root) {
     next();
   }
 
-  // ── Wizard move phase (after player events) ───────────────────────────────
+  // ── Wizard's turn (after player events) ───────────────────────────────────
   function wizardMovePhase() {
-    const { island, attacksPlayers } = moveWizardAfterTurn(gs, rng);
-    snapTokens(); updateHud(); drawBoard();
-    setStatus(`💀 The Dark Wizard moves to Island ${island+1} — ${ISLANDS[island].name}.`);
-
-    const win = checkWinCondition(gs);
-    if (win) { setTimeout(() => showEndScreen(win.winner, win.reason), 800); return; }
-
     function finishTurn() {
-      redealIslands(gs);
+      redealIslands(gs, rng);
+      if (premonitionTurns > 0) premonitionTurns--;
       drawBoard();
       const w2 = checkWinCondition(gs);
       if (w2) showEndScreen(w2.winner, w2.reason);
       else proceedToChoosing();
     }
 
-    // Every player found sharing the wizard's landing island gets attacked, one battle
-    // at a time (only possible for more than one at once with a 3rd player on the board).
+    const win = checkWinCondition(gs);
+    if (win) { setTimeout(() => showEndScreen(win.winner, win.reason), 800); return; }
+
+    // Sometimes he casts a whisper instead of moving.
+    const action = decideWizardAction(gs, rng);
+    if (action.type === 'whisper') {
+      setStatus(`🧙 The Dark Wizard stays on Island ${gs.wizard.island + 1}.`);
+      const mine = gs.players[myKey].island;
+      if (typeof mine === 'number' && action.islands.includes(mine)) startWhisperSession(action);
+      setTimeout(finishTurn, 1600);
+      return;
+    }
+
+    const from = gs.wizard.island;
+    const { island, summoned, attacksPlayers } = moveWizardAfterTurn(gs, rng);
+    setStatus(summoned
+      ? `🙏 A plea for mercy is heard… the Dark Wizard comes to Island ${island+1}!`
+      : `🧙 The Dark Wizard moves to Island ${island+1} — ${ISLANDS[island].name}.`);
+    if (summoned && summoned === myKey) clearWhisperSession();
+
+    // Every player on the wizard's new island is attacked, one at a time.
     function runAttack(idx) {
-      if (idx >= attacksPlayers.length) { setTimeout(finishTurn, 1200); return; }
+      if (idx >= attacksPlayers.length) { setTimeout(finishTurn, 900); return; }
       if (checkWinCondition(gs)) { setTimeout(finishTurn, 400); return; }
       const attacksPlayer = attacksPlayers[idx];
       setTimeout(() => {
         const isMe = attacksPlayer === myKey;
-        setStatus(isMe ? '💀 The Dark Wizard attacks you!' : `💀 The Dark Wizard attacks ${gs.players[attacksPlayer].name}!`);
-        startBattle(gs, 'wizard', attacksPlayer, null);
+        setStatus(isMe ? '🧙 The Dark Wizard attacks you!' : `🧙 The Dark Wizard attacks ${gs.players[attacksPlayer].name}!`);
+        startBattle(gs, 'wizard', attacksPlayer, null, undefined, { ambush: true, endless: battlesAreEndless(gs) });
         updateHud(); drawBoard();
-        setTimeout(() => showBattleOverlay(() => runAttack(idx + 1)), 600);
-      }, 1200);
+        setTimeout(() => showBattleOverlay(() => runAttack(idx + 1)), 500);
+      }, 700);
     }
 
-    runAttack(0);
+    animateWizard(from, island, () => { updateHud(); drawBoard(); runAttack(0); });
   }
+
+  // ── Wizard's Whisper (private vibe + Mercy button) ────────────────────────
+  // Only the players standing on a cursed island see anything: a random vibe pattern
+  // for a random time, and a Mercy button. Pressing Mercy stops your vibe; the FIRST
+  // press (the server decides who was first) draws the wizard to that player at the
+  // end of the next turn. If nobody presses it, the vibe simply runs out.
+  let whisperInt = null, whisperEnd = null, whisperId = null;
+  function clearWhisperSession() {
+    if (whisperInt) { clearInterval(whisperInt); whisperInt = null; }
+    if (whisperEnd) { clearTimeout(whisperEnd); whisperEnd = null; }
+    if (whisperId !== null) haptics.pauseForfeitVibe();
+    whisperId = null;
+    root.querySelector('#wi-mercy')?.remove();
+  }
+  function startWhisperSession(action) {
+    // Never interrupt a forfeit vibe that's already running.
+    if (vibeCountdownInt || whisperId !== null) return;
+    whisperId = action.id;
+    haptics.setWaveVibeMode(false);
+    haptics.setForfeitIntensity(0.5);
+    haptics.startForfeitVibe(action.durationMs / 1000);
+    // Random pattern: every 1–4 s jump to a new intensity, sometimes a short pause.
+    let nextChange = 0;
+    const t0 = performance.now();
+    whisperInt = setInterval(() => {
+      const now = performance.now();
+      if (now - t0 >= action.durationMs) { clearWhisperSession(); return; }
+      if (now < nextChange) return;
+      nextChange = now + 1000 + Math.random() * 3000;
+      const r = Math.random();
+      haptics.setWaveVibeMode(r < 0.3);
+      haptics.setForfeitIntensity(r < 0.12 ? 0 : 0.3 + Math.random() * 0.7);
+    }, 200);
+    whisperEnd = setTimeout(clearWhisperSession, action.durationMs);
+    const btn = document.createElement('button');
+    btn.id = 'wi-mercy';
+    btn.className = 'wi-mercy';
+    btn.textContent = '🙏 Mercy';
+    btn.addEventListener('click', () => {
+      socket.send({ type: MSG.WI_MERCY, id: action.id });
+      clearWhisperSession();
+    });
+    root.querySelector('#wi-root').appendChild(btn);
+  }
+  // The server relays only the first Mercy for each whisper, to everyone (including
+  // the presser), so every client queues the same summons in the same order.
+  const onMercyGo = (ev) => {
+    const key = keyForRole(ev.detail?.role);
+    if (gs.pendingMercy == null && gs.mercySummons == null && gs.players[key]) gs.pendingMercy = key;
+  };
 
   // ── Card handling overlay ─────────────────────────────────────────────────
   function handleCardResult(card, result, onDone) {
     updateHud(); drawBoard();
 
-    if (result.action === 'spell_added') {
-      if (card.timing === 'immediate') {
-        showImmediateSpellOverlay(card, onDone);
-      } else {
-        showCardPickupOverlay(card, '🔮 Held Spell added to your hand.', onDone);
-        renderHand();
-      }
-      return;
-    }
+    if (result.action === 'spell_immediate') { showImmediateSpellOverlay(card, onDone); return; }
+    if (result.action === 'spell_added') { showCardPickupOverlay(card, 'Spell kept in your hand — play it when you choose.', onDone); return; }
+    if (result.action === 'added') { showCardPickupOverlay(card, 'Added to your hand.', onDone); return; }
 
-    if (result.action === 'upgraded') {
-      showCardPickupOverlay(card, `Upgraded from ${result.replaced.label}!`, onDone);
-      return;
-    }
-    if (result.action === 'added') {
-      showCardPickupOverlay(card, 'Added to inventory.', onDone);
-      return;
-    }
-    if (result.action === 'no_upgrade') {
-      // Offer swap or discard
-      const box = makeBox();
-      box.innerHTML = `
-        <div style="font-size:13px;font-weight:bold;color:#c4a0e0;margin-bottom:8px;">${cardEmoji(card)} ${esc(card.label || card.name)}</div>
-        <div style="font-size:11px;color:#aaa;margin-bottom:10px;">${esc(card.description || '')}</div>
-        <div style="font-size:11px;color:#888;margin-bottom:12px;">Your current ${card.type} (${result.existing.label}) is equal or better.<br>What would you like to do?</div>
-        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          <button id="card-swap">Replace (keep new)</button>
-          <button class="ghost" id="card-keep">Discard new card</button>
-        </div>`;
-      showOverlay(box);
-      box.querySelector('#card-swap').addEventListener('click', () => {
-        const existIdx = gs.players[myKey].inventory.findIndex(c => c.type === card.type);
-        gs.discard.push(gs.players[myKey].inventory.splice(existIdx, 1)[0]);
-        gs.players[myKey].inventory.push(card);
-        closeOverlay(); updateHud(); renderHand(); onDone();
-      });
-      box.querySelector('#card-keep').addEventListener('click', () => {
-        gs.discard.push(card);
-        closeOverlay(); onDone();
-      });
-      return;
-    }
     if (result.action === 'full') {
-      // Inventory full — must discard something to make room
+      const me = gs.players[myKey];
       const box = makeBox();
       box.innerHTML = `
-        <div style="font-size:13px;font-weight:bold;color:#f0a040;margin-bottom:6px;">Inventory Full (${gs.players[myKey].maxInventory}/${gs.players[myKey].maxInventory})</div>
-        <div style="font-size:12px;font-weight:bold;color:#c4a0e0;margin-bottom:4px;">${cardEmoji(card)} ${esc(card.label || card.name)}</div>
-        <div style="font-size:11px;color:#aaa;margin-bottom:10px;">${esc(card.description || '')}</div>
-        <div style="font-size:11px;color:#888;margin-bottom:8px;">Discard one item to make room, or skip this card:</div>
-        <div id="inv-opts" style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;"></div>
-        <button class="ghost" id="card-skip">Skip this card</button>`;
+        <div style="font-size:14px;font-weight:bold;color:#f0a040;text-align:center;margin-bottom:8px;">Hand full (${me.maxInventory}/${me.maxInventory})</div>
+        ${bigCardHTML(card)}
+        <div style="font-size:11px;color:#99a;margin:10px 0 6px;text-align:center;">Drop a card to make room, or leave this one.</div>
+        <div id="inv-opts" class="wi-drop-grid"></div>
+        <div style="text-align:center;margin-top:10px;"><button class="ghost" id="card-skip">Leave the new card</button></div>`;
       showOverlay(box);
       const opts = box.querySelector('#inv-opts');
-      gs.players[myKey].inventory.forEach((held, i) => {
-        const b = document.createElement('button');
-        b.style.cssText = 'font-size:11px;text-align:left;padding:6px 10px;';
-        b.textContent = `Discard: ${held.label || held.name} — ${held.description || ''}`;
-        b.addEventListener('click', () => {
+      me.inventory.forEach((held, i) => {
+        const el = makeHandCard(held, 'inventory');
+        el.title = `Drop ${held.label || held.name}${held.description ? ' — ' + held.description : ''}`;
+        el.addEventListener('click', () => {
           discardFromInventory(gs, myKey, i);
-          gs.players[myKey].inventory.push(card);
+          me.inventory.push(card);
           closeOverlay(); updateHud(); renderHand(); onDone();
         });
-        opts.appendChild(b);
+        opts.appendChild(el);
       });
       box.querySelector('#card-skip').addEventListener('click', () => {
         gs.discard.push(card);
@@ -829,11 +1241,8 @@ export function renderWizardIsland(root) {
   function showCardPickupOverlay(card, sub, onDone) {
     const box = makeBox();
     box.innerHTML = `
-      <div style="font-size:16px;text-align:center;margin-bottom:8px;">${cardEmoji(card)}</div>
-      <div style="font-size:14px;font-weight:bold;color:#c4a0e0;text-align:center;margin-bottom:6px;">${esc(card.label || card.name)}</div>
-      ${card.description ? `<div style="font-size:11px;color:#aaa;text-align:center;margin-bottom:8px;">${esc(card.description)}</div>` : ''}
-      <div style="font-size:11px;color:#40cc80;text-align:center;margin-bottom:14px;">${esc(sub)}</div>
-      <div style="text-align:center;"><button id="card-ok">Got it</button></div>`;
+      ${bigCardHTML(card, sub)}
+      <div style="text-align:center;margin-top:8px;"><button id="card-ok">Got it</button></div>`;
     showOverlay(box);
     box.querySelector('#card-ok').addEventListener('click', () => { closeOverlay(); onDone(); });
   }
@@ -841,13 +1250,11 @@ export function renderWizardIsland(root) {
   function showImmediateSpellOverlay(card, onDone) {
     const box = makeBox();
     box.innerHTML = `
-      <div style="font-size:13px;font-weight:bold;color:#c4a0e0;text-align:center;margin-bottom:4px;">⚡ Immediate Spell</div>
-      <div style="font-size:14px;font-weight:bold;text-align:center;margin-bottom:8px;">${esc(card.name)}</div>
-      <div style="font-size:12px;color:#aaa;text-align:center;margin-bottom:14px;line-height:1.5;">${esc(card.description)}</div>
-      <div style="text-align:center;"><button id="spell-ok">Done — effect applied</button></div>`;
+      <div style="font-size:12px;font-weight:bold;color:#e0b0ff;text-align:center;margin-bottom:6px;letter-spacing:1px;">⚡ IMMEDIATE SPELL</div>
+      ${bigCardHTML(card)}
+      <div style="text-align:center;margin-top:12px;"><button id="spell-ok">Done — effect applied</button></div>`;
     showOverlay(box);
     gs.discard.push(card);
-    // Haptic pulse for "Vibe Pulse" spell
     if (card.name === 'Vibe Pulse' && haptics.isConnected()) haptics.pulse(0.8, 5000);
     box.querySelector('#spell-ok').addEventListener('click', () => {
       closeOverlay(); onDone();
@@ -856,151 +1263,209 @@ export function renderWizardIsland(root) {
 
   // ── Battle overlay ────────────────────────────────────────────────────────
   let activeBattleCleanup = null;
+  // A faster client can press Roll before this client has opened the same battle;
+  // hold that "ready" until the battle screen exists, or the fight deadlocks.
+  let earlyRollReady = null;
+  const onEarlyRollReady = (ev) => { if (!activeBattleCleanup) earlyRollReady = ev.detail || {}; };
 
   function showBattleOverlay(onDone) {
     if (activeBattleCleanup) activeBattleCleanup();
     const bs = gs.battleState;
-    // The keys actually contesting this battle — for pvp it's bs.combatants (2, or 3 for
-    // a free-for-all); for a merged tower fight it's bs.groupKeys; for a classic solo
-    // wizard battle it's just bs.playerKey. Anyone else on the board is a bystander who
-    // still needs to watch (see attachBattleActions) to stay in rng lockstep.
+    // The keys actually in this battle; anyone else is a bystander who still watches
+    // (and auto-echoes readiness) so every client rolls the same dice.
     const battleKeys = bs.combatants || bs.groupKeys || (bs.playerKey ? [bs.playerKey] : ALL_KEYS);
     const isParticipant = battleKeys.includes(myKey);
-    const me = gs.players[myKey];
     const wiz = gs.wizard;
+    const sideKey = bs.groupKeys ? 'GROUP' : bs.playerKey;   // wizard battles only
+    let animatedRound = 0;   // newest exchange whose dice have been rolled on screen
+    let finishing = false;
 
-    const box = makeBox('border-color:#8b0000;');
-    box.id = 'battle-box';
+    const box = makeBox('max-width:430px;');
+    box.classList.add('wi-battle');
+
+    const nameOf = k => k === 'wizard' ? 'Dark Wizard'
+      : k === 'GROUP' ? battleKeys.map(x => gs.players[x].name).join(' & ')
+      : gs.players[k].name;
+    const colourOf = k => k === 'wizard' ? '#c77dff' : k === 'GROUP' ? '#7ee0c0' : TOKEN_COLOR[k];
+
+    function staminaPips(left, max) {
+      if (!max) return '<span style="color:#a55;">no stamina</span>';
+      return `<span class="wi-pips">${'<i class="on">♥</i>'.repeat(Math.max(0, left))}${'<i>♥</i>'.repeat(Math.max(0, max - left))}</span>`;
+    }
+    function armourPips(n, col) {
+      return n > 0 ? `<span class="wi-pips" style="color:${col};">${'▰'.repeat(Math.min(n, 10))}${n > 10 ? '+' + (n - 10) : ''}</span>` : '<span style="color:#ff6b6b;">no armour</span>';
+    }
+    function fighterPanel(k) {
+      const col = colourOf(k);
+      if (k === 'wizard') {
+        return `
+          <div class="wi-fighter" style="border-color:${col};">
+            <div class="wi-fighter-name" style="color:${col};">🧙 Dark Wizard</div>
+            <div class="wi-fighter-stats">${statChip('⚔', wiz.attack, '#ff8a9a')}${statChip('🛡', wiz.defence, '#9ac0ff')}</div>
+            <div class="wi-fighter-row">🧥 ${wiz.armour > 0 ? armourPips(wiz.armour, '#c77dff') : '<span style="color:#ff4040;font-weight:bold;">BROKEN — next hit kills!</span>'}</div>
+          </div>`;
+      }
+      const keys = k === 'GROUP' ? battleKeys : [k];
+      const atk = keys.reduce((s, x) => s + getAttack(gs.players[x]), 0) + (bs.type === 'wizard' ? (bs._coopAtkBoost ?? 0) : 0);
+      const def = keys.reduce((s, x) => s + getDefence(gs.players[x]), 0) + (bs.type === 'wizard' ? (bs._coopDefBoost ?? 0) : 0);
+      const arm = keys.reduce((s, x) => s + getArmourCount(gs.players[x]), 0);
+      const left = bs.staminaLeft ? bs.staminaLeft[k] : null;
+      const max = bs.staminaMax ? bs.staminaMax[k] : null;
+      return `
+        <div class="wi-fighter" style="border-color:${col};${keys.includes(myKey) ? `box-shadow:0 0 12px ${col}55;` : ''}">
+          <div class="wi-fighter-name" style="color:${col};">${esc(nameOf(k))}${keys.includes(myKey) && k !== 'GROUP' ? ' (you)' : ''}</div>
+          <div class="wi-fighter-stats">${statChip('⚔', atk, CARD_TYPE_COLOR.attack)}${statChip('🛡', def, CARD_TYPE_COLOR.defence)}</div>
+          <div class="wi-fighter-row">🧥 ${armourPips(arm, '#d8d2c0')}</div>
+          ${left !== null && left !== undefined ? `<div class="wi-fighter-row">${staminaPips(left, max)}</div>` : ''}
+        </div>`;
+    }
+
+    function swingRow(sw, entryRound, idx) {
+      if (sw.skipped) {
+        return `<div class="wi-swing wi-swing-skip">${esc(nameOf(sw.by))} has no stamina left — can't swing.</div>`;
+      }
+      const animate = entryRound > animatedRound;
+      return `
+        <div class="wi-swing" data-round="${entryRound}" data-idx="${idx}">
+          <span class="wi-swing-name" style="color:${colourOf(sw.by)};">${esc(nameOf(sw.by))}</span>
+          <span class="wi-die wi-die-atk" data-final="${sw.atkRoll}" data-max="${sw.atkStat}">${animate ? '?' : sw.atkRoll}</span>
+          <span class="wi-vs">vs</span>
+          <span class="wi-die wi-die-def" data-final="${sw.defRoll}" data-max="${sw.defStat}">${animate ? '?' : sw.defRoll}</span>
+          <span class="wi-swing-name" style="color:${colourOf(sw.vs)};text-align:right;">${esc(nameOf(sw.vs))}</span>
+          <span class="wi-result ${sw.hit ? 'hit' : 'miss'}" style="${animate ? 'opacity:0;' : ''}">${sw.hit ? 'HIT' : 'miss'}</span>
+        </div>`;
+    }
 
     function buildBattleHTML() {
       const isGroup = !!bs.groupKeys;
-      const isFFA = bs.mode === 'ffa';
-      const fighterKey = bs.type === 'wizard' && !isGroup ? bs.playerKey : myKey;
-      const fighter = gs.players[fighterKey] || me;
-      const title = isGroup ? `🤝 ${esc(battleKeys.map(k => gs.players[k].name).join(' & '))} vs the Dark Wizard`
-        : bs.type === 'pvp' ? '⚔ Battle!'
-        : bs.playerKey === myKey ? '💀 You vs the Dark Wizard'
-        : `💀 ${esc(gs.players[bs.playerKey].name)} vs the Dark Wizard`;
-      const wStats = `⚔${wiz.attack} 🛡${wiz.defence} 🧥${wiz.armour}`;
-
-      let combatantsHTML;
-      if (isGroup) {
-        const groupAtk = battleKeys.reduce((s, k) => s + getAttack(gs.players[k]), 0);
-        const groupDef = battleKeys.reduce((s, k) => s + getDefence(gs.players[k]), 0);
-        combatantsHTML = `
-          <div style="flex:1;background:#0a1530;padding:6px;border-radius:6px;">
-            <div style="color:#4a9eff;font-weight:bold;">${esc(battleKeys.map(k => gs.players[k].name).join(' & '))}</div>
-            <div>⚔${groupAtk} 🛡${groupDef} ❤${bs.staminaLeft.GROUP}</div>
-          </div>
-          <div style="align-self:center;font-size:18px;">💀</div>
-          <div style="flex:1;background:#300020;padding:6px;border-radius:6px;">
-            <div style="color:#c4a0e0;font-weight:bold;">Dark Wizard</div>
-            <div>${wStats}</div>
-            ${wiz.armourZero ? '<div style="color:#ff4040;font-size:10px;">⚠ Armour broken — next hit kills!</div>' : ''}
-          </div>`;
-      } else if (bs.type === 'pvp') {
-        combatantsHTML = battleKeys.map(k => {
-          const p = gs.players[k];
-          const isTurnMarker = isFFA && (k === bs.attackerKey ? ' ⚔' : k === bs.targetKey ? ' 🎯' : '');
-          return `
-          <div style="flex:1;background:${k === myKey ? '#0a1530' : '#300a0a'};padding:6px;border-radius:6px;">
-            <div style="color:${k === myKey ? '#4a9eff' : '#ff6b4a'};font-weight:bold;">${esc(p.name)}${isTurnMarker || ''}</div>
-            <div>⚔${getAttack(p)} 🛡${getDefence(p)} 🧥${getArmourCount(p)}${bs.staminaLeft ? ` ❤${bs.staminaLeft[k]}` : ''}</div>
-          </div>`;
-        }).join('<div style="align-self:center;font-size:14px;">⚔</div>');
+      let title, rule, left, right;
+      if (bs.type === 'pvp') {
+        title = '⚔ Island Battle';
+        rule = bs.mode === 'ffa'
+          ? 'Take turns picking a target. The first hit wins the island card.'
+          : 'Higher Attack swings first, then the other strikes back. Each swing costs 1 stamina. First hit wins the card.';
+        left = bs.combatants[0]; right = bs.combatants[1];
+      } else if (bs.ambush) {
+        title = bs.playerKey === myKey ? '🧙 Ambush! The Dark Wizard attacks you' : `🧙 The Dark Wizard ambushes ${esc(nameOf(bs.playerKey))}`;
+        rule = bs.endless ? 'He strikes first. The fight lasts until stamina runs out.' : 'He strikes first, then one swing back (if there\'s stamina). Then he moves on.';
+        left = sideKey; right = 'wizard';
       } else {
-        combatantsHTML = `
-          <div style="flex:1;background:#0a1530;padding:6px;border-radius:6px;">
-            <div style="color:#4a9eff;font-weight:bold;">${esc(fighter.name)}</div>
-            <div>⚔${getAttack(fighter)} 🛡${getDefence(fighter)} 🧥${getArmourCount(fighter)} ❤${bs.staminaLeft[fighterKey]}</div>
-          </div>
-          <div style="align-self:center;font-size:18px;">💀</div>
-          <div style="flex:1;background:#300020;padding:6px;border-radius:6px;">
-            <div style="color:#c4a0e0;font-weight:bold;">Dark Wizard</div>
-            <div>${wStats}</div>
-            ${wiz.armourZero ? '<div style="color:#ff4040;font-size:10px;">⚠ Armour broken — next hit kills!</div>' : ''}
-          </div>`;
+        title = isGroup ? `🤝 ${esc(nameOf('GROUP'))} vs the Dark Wizard`
+          : bs.playerKey === myKey ? '⚔ You attack the Dark Wizard' : `⚔ ${esc(nameOf(bs.playerKey))} attacks the Dark Wizard`;
+        rule = 'You swing, he strikes back. Each swing costs 1 stamina. Hit him to lower a stat — at 0 armour the next hit kills.';
+        left = sideKey; right = 'wizard';
       }
 
+      const fighters = bs.mode === 'ffa'
+        ? `<div class="wi-fighters wi-fighters-3">${bs.combatants.map(k => fighterPanel(k)).join('')}</div>`
+        : `<div class="wi-fighters">${fighterPanel(left)}<div class="wi-vs-big">VS</div>${fighterPanel(right)}</div>`;
+
+      const last = bs.log[bs.log.length - 1];
+      const older = bs.log.slice(0, -1).reverse();
+      const exchange = last
+        ? `<div class="wi-exchange"><div class="wi-exchange-title">Exchange ${last.round}</div>${(last.swings || []).map((sw, i) => swingRow(sw, last.round, i)).join('')}</div>`
+        : `<div class="wi-exchange wi-exchange-empty">${bs.ambush ? 'The wizard raises his staff…' : 'Roll to begin the exchange.'}</div>`;
+      const history = older.length ? `<details class="wi-history"><summary>Earlier exchanges (${older.length})</summary>${older.map(e =>
+        `<div>#${e.round}: ${(e.swings || []).map(sw => sw.skipped ? `${esc(nameOf(sw.by))} no stamina` : `${esc(nameOf(sw.by))} ${sw.atkRoll} v ${sw.defRoll} ${sw.hit ? 'HIT' : 'miss'}`).join(' · ')}</div>`).join('')}</details>` : '';
+
       return `
-        <div style="font-size:15px;font-weight:bold;color:#ff4040;text-align:center;margin-bottom:10px;">${title}</div>
-        ${bs.type === 'pvp' && bs.islandIdx !== null ? `<div style="font-size:11px;color:#f0c040;text-align:center;margin-bottom:6px;">🏝 Island ${bs.islandIdx+1} card at stake (first hit wins)</div>` : ''}
-        ${bs.cardWinner ? `<div style="font-size:11px;color:#40cc80;text-align:center;margin-bottom:6px;">🏆 ${esc(gs.players[bs.cardWinner].name)} has the island card</div>` : ''}
-        <div style="display:flex;gap:8px;margin-bottom:10px;font-size:11px;">${combatantsHTML}</div>
-        <div id="b-log" style="max-height:100px;overflow-y:auto;font-size:10px;color:#888;background:#0a0a14;border-radius:6px;padding:4px 8px;margin-bottom:10px;"></div>
-        <div id="b-actions" style="text-align:center;"></div>`;
+        <div class="wi-battle-title">${title}</div>
+        <div class="wi-battle-rule">${rule}</div>
+        ${bs.type === 'pvp' && bs.islandIdx !== null ? `<div style="font-size:11px;color:#f0c040;text-align:center;margin-bottom:6px;">🏝 Island ${bs.islandIdx+1} card at stake${bs.cardWinner ? ` — <b style="color:#5fd99a;">${esc(nameOf(bs.cardWinner))} has won it</b>` : ''}</div>` : ''}
+        ${fighters}
+        ${exchange}
+        ${history}
+        <div id="b-actions" style="text-align:center;margin-top:10px;min-height:34px;"></div>`;
     }
 
-    box.innerHTML = buildBattleHTML();
     showOverlay(box);
+
+    // Roll the newest exchange's dice on screen: numbers tumble, then settle in order.
+    function animateDice() {
+      const last = bs.log[bs.log.length - 1];
+      if (!last || last.round <= animatedRound) return;
+      animatedRound = last.round;
+      const rows = [...box.querySelectorAll(`.wi-swing[data-round="${last.round}"]`)];
+      rows.forEach((row, n) => {
+        const dice = [...row.querySelectorAll('.wi-die')];
+        const result = row.querySelector('.wi-result');
+        const start = n * 650;
+        dice.forEach(d => d.classList.add('rolling'));
+        const spin = setInterval(() => {
+          dice.forEach(d => { const m = Math.max(1, Number(d.dataset.max) || 1); d.textContent = Number(d.dataset.max) > 0 ? 1 + Math.floor(Math.random() * m) : 0; });
+        }, 60);
+        setTimeout(() => {
+          clearInterval(spin);
+          dice.forEach(d => { d.classList.remove('rolling'); d.textContent = d.dataset.final; });
+          if (result) {
+            result.style.opacity = '1';
+            result.classList.add('pop');
+            if (result.classList.contains('hit')) { box.classList.remove('shake'); void box.offsetWidth; box.classList.add('shake'); }
+          }
+        }, start + 550);
+      });
+    }
 
     function refreshBox() {
       box.innerHTML = buildBattleHTML();
       attachBattleActions();
-      const log = box.querySelector('#b-log');
-      bs.log.forEach(entry => {
-        const div = document.createElement('div');
-        if (entry.type === 'pvp') {
-          div.textContent = `R${entry.round}: ${gs.players[entry.attacker].name} rolled ${entry.atkRoll} (atk ${entry.atkStat}) vs ${gs.players[entry.defender].name} ${entry.defRoll} (def ${entry.defStat}) → ${entry.hit ? 'HIT' : 'miss'}`;
-        } else {
-          div.textContent = `R${entry.round}: You ${entry.pAtkRoll}/${entry.pAtkStat}atk vs Wiz ${entry.wDefRoll}/${entry.wizDef}def → ${entry.playerHitsWiz ? 'HIT WIZARD' : 'miss'} | Wiz ${entry.wAtkRoll}/${entry.wizAtk}atk vs ${entry.pDefRoll}/${entry.pDefStat}def → ${entry.wizHitsPlayer ? 'HIT' : 'miss'}`;
-        }
-        log.appendChild(div);
-      });
-      log.scrollTop = log.scrollHeight;
+      animateDice();
     }
 
-    // Am I expected to actively click Roll this round myself (vs. auto-echoing
-    // readiness so the server's all-active-roles gate still completes)? Bystanders
-    // (not in battleKeys) and, for a solo/FFA turn, whoever isn't currently acting,
-    // never see a Roll button — they just watch and auto-echo (see onBattleRollReady).
+    // Do I click Roll myself this exchange? Bystanders, and whoever isn't acting in a
+    // solo/FFA turn, auto-echo readiness instead (see onBattleRollReady).
     function iActThisRound() {
       if (!isParticipant) return false;
       if (bs.mode === 'ffa') return bs.attackerKey === myKey;
       if (bs.type === 'wizard' && !bs.groupKeys) return bs.playerKey === myKey;
-      return true; // classic pvp duo and merged group-wizard battle: every participant acts
+      return true;
+    }
+
+    function finishBattle() {
+      if (finishing) return;
+      finishing = true;
+      drainForfeits(() => checkAndEndBattle(onDone));
     }
 
     function attachBattleActions() {
       const bActions = box.querySelector('#b-actions');
       if (!bActions) return;
 
-      if (bs.ended) {
+      if (bs.ended && !bs.pendingWizardHit) {
         const winners = Array.isArray(bs.winner) ? bs.winner : bs.winner ? [bs.winner] : [];
-        let msg = '';
-        if (winners.includes(myKey)) msg = '<div style="color:#40cc80;font-size:14px;">🏆 You win this battle!</div>';
-        else if (bs.winner === 'wizard') msg = '<div style="color:#ff4040;font-size:14px;">💀 The Dark Wizard overpowers you.</div>';
-        else if (winners.length) msg = `<div style="color:#ff4040;font-size:14px;">💀 ${esc(winners.map(k => gs.players[k].name).join(' & '))} won this battle.</div>`;
-        else msg = '<div style="color:#888;font-size:13px;">Battle ended — no winner.</div>';
+        let msg;
+        if (gs.wizard.defeated) msg = `<div class="wi-banner win">☠ The Dark Wizard falls!</div>`;
+        else if (bs.retreated) msg = '<div class="wi-banner">↩ Retreated.</div>';
+        else if (bs.type === 'wizard' && bs.ambush && !bs.winner) msg = '<div class="wi-banner">🧙 The Dark Wizard moves on…</div>';
+        else if (bs.winner === 'wizard') msg = '<div class="wi-banner lose">Out of stamina — the Dark Wizard stands.</div>';
+        else if (winners.includes(myKey)) msg = '<div class="wi-banner win">🏆 You win the island card!</div>';
+        else if (winners.length) msg = `<div class="wi-banner lose">${esc(winners.map(k => gs.players[k].name).join(' & '))} wins the card.</div>`;
+        else msg = '<div class="wi-banner">Nobody landed a hit — the card stays on the island.</div>';
         bActions.innerHTML = msg;
         return;
       }
 
-      // Only one designated member (the first in groupKeys, or the sole playerKey)
-      // picks which wizard stat to reduce, so a merged fight doesn't double-fire this.
+      // Only one person (the fighter, or the first cooperator) picks the stat to lower.
       const statChooser = bs.groupKeys ? bs.groupKeys[0] : bs.playerKey;
       if (bs.pendingWizardHit) {
         if (statChooser !== myKey) {
-          bActions.innerHTML = `<div style="font-size:11px;color:#888;">Waiting for ${esc(gs.players[statChooser]?.name || '…')} to choose a stat…</div>`;
+          bActions.innerHTML = `<div class="wi-wait">${esc(gs.players[statChooser]?.name || '…')} hit the wizard and is choosing a stat to lower…</div>`;
           return;
         }
         bActions.innerHTML = `
-          <div style="font-size:12px;color:#40cc80;margin-bottom:8px;">You hit the wizard! Choose which stat to reduce:</div>
-          <div style="display:flex;gap:6px;justify-content:center;">
-            <button id="stat-atk">⚔ Attack (${wiz.attack})</button>
-            <button id="stat-def">🛡 Defence (${wiz.defence})</button>
-            <button id="stat-arm">🧥 Armour (${wiz.armour})</button>
+          <div style="font-size:12px;color:#5fd99a;margin-bottom:8px;font-weight:bold;">You hit the Dark Wizard! Lower one of his stats:</div>
+          <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+            <button id="stat-atk">⚔ Attack ${wiz.attack}→${Math.max(1, wiz.attack - 1)}</button>
+            <button id="stat-def">🛡 Defence ${wiz.defence}→${Math.max(1, wiz.defence - 1)}</button>
+            <button id="stat-arm">🧥 Armour ${wiz.armour}→${wiz.armour - 1}</button>
           </div>`;
         const handle = (stat) => {
           const result = reduceWizardStat(gs, stat);
           socket.send({ type: MSG.WI_WIZARD_STAT, stat });
           updateHud();
-          setStatus(`Wizard ${stat} reduced to ${result.newValue}${result.armourZero ? ' — ARMOUR BROKEN!' : ''}`);
-          if (bs.ended) {
-            checkAndEndBattle(onDone);
-          } else {
-            refreshBox();
-          }
+          setStatus(`Wizard ${stat} lowered to ${result.newValue}${result.armourZero ? ' — ARMOUR BROKEN! The next hit kills him.' : ''}`);
+          refreshBox();
+          if (bs.ended) setTimeout(finishBattle, 1200);
         };
         box.querySelector('#stat-atk').addEventListener('click', () => handle('attack'));
         box.querySelector('#stat-def').addEventListener('click', () => handle('defence'));
@@ -1008,8 +1473,7 @@ export function renderWizardIsland(root) {
         return;
       }
 
-      // Free-for-all: the current attacker picks a target among the other combatants
-      // before rolling is available.
+      // Free-for-all: the current attacker picks a target before rolling.
       if (bs.mode === 'ffa' && bs.attackerKey === myKey && !bs.targetKey) {
         const targets = bs.combatants.filter(k => k !== myKey);
         bActions.innerHTML = `<div style="font-size:12px;margin-bottom:8px;">Choose your target:</div>` +
@@ -1021,29 +1485,21 @@ export function renderWizardIsland(root) {
         return;
       }
 
-      if (!isParticipant) {
-        const waitingNames = bs.mode === 'ffa' ? gs.players[bs.attackerKey].name
-          : bs.type === 'wizard' && !bs.groupKeys ? (gs.players[bs.playerKey]?.name || '…')
-          : battleKeys.map(k => gs.players[k].name).join(' & ');
-        bActions.innerHTML = `<div style="font-size:11px;color:#888;">Waiting for ${esc(waitingNames)}…</div>`;
-        return;
-      }
-
       if (!iActThisRound()) {
-        const waitingNames = bs.mode === 'ffa' ? `${esc(gs.players[bs.attackerKey].name)} to pick a target and roll`
+        const who = bs.mode === 'ffa' ? gs.players[bs.attackerKey].name
+          : bs.type === 'wizard' && !bs.groupKeys ? (gs.players[bs.playerKey]?.name || '…')
           : battleKeys.filter(k => k !== myKey).map(k => gs.players[k].name).join(' & ');
-        bActions.innerHTML = `<div style="font-size:11px;color:#888;">Waiting for ${bs.mode === 'ffa' ? waitingNames : esc(waitingNames) + '…'}</div>`;
+        bActions.innerHTML = `<div class="wi-wait">Waiting for ${esc(who)} to roll…</div>`;
         return;
       }
 
       if (gs._myBattleRollReady) {
-        bActions.innerHTML = `<div style="font-size:11px;color:#888;">Waiting for ${esc(battleKeys.filter(k => k !== myKey).map(k => gs.players[k].name).join(' & ') || 'opponent')}…</div>`;
+        bActions.innerHTML = `<div class="wi-wait">Waiting for ${esc(battleKeys.filter(k => k !== myKey).map(k => gs.players[k].name).join(' & ') || 'the others')}…</div>`;
         return;
       }
 
-      // Show roll button + optional retreat (for solo wizard battles after first round)
-      let html = `<button id="b-roll">🎲 Roll</button>`;
-      if (bs.type === 'wizard' && !bs.groupKeys && bs.round > 0 && !bs.pendingWizardHit) {
+      let html = `<button id="b-roll" class="wi-roll-btn">🎲 Roll</button>`;
+      if (bs.type === 'wizard' && !bs.groupKeys && !bs.ambush && bs.round > 0) {
         html += ` <button class="ghost" id="b-retreat" style="color:#f0a040;border-color:#f0a040;">↩ Retreat</button>`;
       }
       bActions.innerHTML = html;
@@ -1059,91 +1515,73 @@ export function renderWizardIsland(root) {
         gs.players[myKey].island = retreatIsland;
         retreatFromBattle(gs);
         socket.send({ type: MSG.WI_BATTLE_RETREAT, island: retreatIsland });
-        checkAndEndBattle(onDone);
+        refreshBox();
+        setTimeout(finishBattle, 700);
       });
     }
 
     function checkAndEndBattle(onDone) {
       gs._myBattleRollReady = false;
+      if (activeBattleCleanup) activeBattleCleanup();
       closeOverlay();
+      snapTokens();
       updateHud(); drawBoard();
 
-      // Award island card to winner if pvp
+      const after = () => {
+        gs.battleState = null;
+        gs.phase = 'resolving';
+        updateHud(); drawBoard();
+        const win = checkWinCondition(gs);
+        if (win) showEndScreen(win.winner, win.reason);
+        else onDone();
+      };
+
+      // Award the island card to whoever won the duel.
       if (bs.type === 'pvp' && bs.islandIdx !== null && bs.cardWinner) {
         const card = collectIslandCard(gs, bs.islandIdx);
-        if (card && bs.cardWinner === myKey) {
-          const result = addCardToPlayer(gs.players[myKey], card);
-          handleCardResult(card, result, () => {
-            gs.battleState = null;
-            gs.phase = 'resolving';
-            const win = checkWinCondition(gs);
-            if (win) showEndScreen(win.winner, win.reason);
-            else onDone();
-          });
+        if (card) {
+          onCardCollected(card, bs.cardWinner);
+          if (bs.cardWinner === myKey) {
+            const result = addCardToPlayer(gs.players[myKey], card);
+            handleCardResult(card, result, () => { sendInvSync('card'); after(); });
+          } else {
+            resolveRemoteCard(bs.cardWinner, card, after);
+          }
           return;
-        } else if (card && bs.cardWinner !== myKey) {
-          // Opponent gets the card (applied on their side)
-          gs.discard.push(card); // card leaves island; opponent has it
         }
       }
-
-      // Draw wizard spell for those who got hit with no armour (handled via events)
-      gs.battleState = null;
-      gs.phase = 'resolving';
-      const win = checkWinCondition(gs);
-      if (win) showEndScreen(win.winner, win.reason);
-      else onDone();
+      after();
     }
 
-    attachBattleActions();
     refreshBox();
 
-    // Socket handler for battle roll go
     const onBattleRollGo = () => {
       gs._myBattleRollReady = false;
       const result = doBattleRound(gs, rng);
       if (!result) return;
       updateHud();
 
-      // Handle wizard spells drawn this round
       result.events.forEach(ev => {
         if (ev.type === 'wizard_spell_draw') {
           const spell = drawWizardSpell(gs, ev.player);
           triggerVibeCard(spell, ev.player, true);
-          if (ev.player === myKey) {
-            pendingForfeits.push({ text: spell.text, onDone: null });
-          }
+          pendingForfeits.push({ victim: ev.player, text: spell.text });
         }
-        if (ev.type === 'wizard_killed') {
-          // Kill handled in game state already
+        if (ev.type === 'naked_hit' && (gs.activeRules || []).some(r => r.name === 'Naked Hit Edge')) {
+          pendingForfeits.push({ victim: ev.player, text: 'Hit while naked — edge once (Naked Hit Edge is in play).' });
         }
       });
 
-      if (bs.ended && !bs.pendingWizardHit) {
-        refreshBox();
-        // Wait briefly for player to read result, then check forfeits then end
-        setTimeout(() => {
-          if (pendingForfeits.length > 0) {
-            drainForfeits(() => checkAndEndBattle(onDone));
-          } else {
-            checkAndEndBattle(onDone);
-          }
-        }, 1800);
-      } else {
-        refreshBox();
-        // If wizard was just killed in battle
-        if (gs.wizard.defeated && !bs.pendingWizardHit) {
-          setTimeout(() => checkAndEndBattle(onDone), 1800);
-        }
+      refreshBox();
+      if ((bs.ended && !bs.pendingWizardHit) || gs.wizard.defeated) {
+        const swings = result.logEntry.swings?.length || 1;
+        setTimeout(finishBattle, 900 + swings * 650);
       }
     };
 
     const onBattleRollReady = (ev) => {
       const { target } = ev.detail || {};
       if (bs.mode === 'ffa' && typeof target === 'string' && !bs.targetKey) bs.targetKey = target;
-      // Someone else signalled ready — anyone who isn't expected to click Roll
-      // themselves this round (bystanders, and the non-acting side of a solo/FFA turn)
-      // auto-echoes readiness so the server's all-active-roles gate still completes.
       if (!iActThisRound() && !gs._myBattleRollReady) {
         gs._myBattleRollReady = true;
         socket.send({ type: MSG.WI_BATTLE_ROLL_READY });
@@ -1156,22 +1594,23 @@ export function renderWizardIsland(root) {
       reduceWizardStat(gs, stat);
       updateHud();
       refreshBox();
+      if (bs.ended) setTimeout(finishBattle, 1200);
     };
 
     const onOppRetreat = (ev) => {
-      // The fighter retreated — end battle. Retreat is only ever offered on a solo
-      // wizard battle (see attachBattleActions), so bs.playerKey is always who retreated.
+      // Retreat is only offered in a solo wizard battle, so bs.playerKey retreated.
       const { island } = ev.detail;
       if (island !== undefined && bs.playerKey) gs.players[bs.playerKey].island = island;
       retreatFromBattle(gs);
       refreshBox();
-      setTimeout(() => checkAndEndBattle(onDone), 800);
+      setTimeout(finishBattle, 800);
     };
 
     socket.addEventListener(MSG.WI_BATTLE_ROLL_GO, onBattleRollGo);
     socket.addEventListener(MSG.WI_BATTLE_ROLL_READY, onBattleRollReady);
     socket.addEventListener(MSG.WI_WIZARD_STAT, onOppWizardStat);
     socket.addEventListener(MSG.WI_OPP_RETREAT, onOppRetreat);
+    if (earlyRollReady) { const d = earlyRollReady; earlyRollReady = null; setTimeout(() => onBattleRollReady({ detail: d }), 0); }
 
     activeBattleCleanup = () => {
       socket.removeEventListener(MSG.WI_BATTLE_ROLL_GO, onBattleRollGo);
@@ -1228,14 +1667,6 @@ export function renderWizardIsland(root) {
       const { choiceA, choiceB, choiceC } = revEv.detail;
       const choicesAll = { A: choiceA, B: choiceB, C: choiceC };
 
-      if (!has3) {
-        // Untouched original 2-player mechanic.
-        const myChoice2 = myKey === 'A' ? choiceA : choiceB;
-        const oppChoice = myKey === 'A' ? choiceB : choiceA;
-        resolveCooperateBetray(myKey, myChoice2, oppKey, oppChoice, onDone);
-        return;
-      }
-
       if (participants.length === 2) {
         const [k1, k2] = participants;
         resolveCooperateBetray(k1, choicesAll[k1], k2, choicesAll[k2], onDone);
@@ -1257,15 +1688,26 @@ export function renderWizardIsland(root) {
     const p1 = gs.players[k1], p2 = gs.players[k2];
 
     if (choice1 === 'cooperate' && choice2 === 'cooperate') {
+      // k1 (the same player on every screen) fights with k2's attack or defence
+      // added, and only k1 picks which; the choice is relayed to everyone else.
+      const iChoose = myKey === k1;
       box.innerHTML = `
         <div style="font-size:14px;font-weight:bold;color:#40cc80;text-align:center;margin-bottom:8px;">🤝 ${esc(p1.name)} & ${esc(p2.name)} Cooperate!</div>
-        <div style="font-size:11px;color:#aaa;text-align:center;margin-bottom:12px;">Fight together — choose how to combine strength:</div>
-        <div style="display:flex;gap:8px;justify-content:center;">
+        <div style="font-size:11px;color:#aaa;text-align:center;margin-bottom:12px;">${iChoose
+          ? `You fight, with ${esc(p2.name)}'s strength added. Choose what to combine:`
+          : `${esc(p1.name)} fights, with ${myKey === k2 ? 'your' : esc(p2.name) + "'s"} strength added, and is choosing what to combine…`}</div>
+        ${iChoose ? `<div style="display:flex;gap:8px;justify-content:center;">
           <button id="c-atk">Combine Attack (${getAttack(p1)+getAttack(p2)})</button>
           <button id="c-def">Combine Defence (${getDefence(p1)+getDefence(p2)})</button>
-        </div>`;
+        </div>` : ''}`;
       showOverlay(box);
+      let fought = false;
+      const onCombine = (ev) => { const st = ev.detail?.stat; if (st === 'attack' || st === 'defence') fight(st); };
+      socket.addEventListener(MSG.WI_COOP_COMBINE, onCombine);
       const fight = (combineStat) => {
+        if (fought) return;
+        fought = true;
+        socket.removeEventListener(MSG.WI_COOP_COMBINE, onCombine);
         closeOverlay();
         setStatus(`${esc(p1.name)} & ${esc(p2.name)} cooperating! Combined ${combineStat} active for this battle.`);
         startBattle(gs, 'wizard', k1, null);
@@ -1273,8 +1715,9 @@ export function renderWizardIsland(root) {
         else gs.battleState._coopDefBoost = getDefence(p2);
         setTimeout(() => showBattleOverlay(onDone), 500);
       };
-      box.querySelector('#c-atk').addEventListener('click', () => fight('attack'));
-      box.querySelector('#c-def').addEventListener('click', () => fight('defence'));
+      const choose = (st) => { socket.send({ type: MSG.WI_COOP_COMBINE, stat: st }); fight(st); };
+      box.querySelector('#c-atk')?.addEventListener('click', () => choose('attack'));
+      box.querySelector('#c-def')?.addEventListener('click', () => choose('defence'));
 
     } else if (choice1 === 'betray' && choice2 === 'betray') {
       box.innerHTML = `
@@ -1382,7 +1825,7 @@ export function renderWizardIsland(root) {
     if (drawSpellFirst) {
       const spell = drawWizardSpell(gs, k);
       triggerVibeCard(spell, k, true);
-      if (k === myKey) pendingForfeits.push({ text: spell.text, onDone: null });
+      pendingForfeits.push({ victim: k, text: spell.text });
     }
     startBattle(gs, 'wizard', k, null);
     updateHud(); drawBoard();
@@ -1564,25 +2007,41 @@ export function renderWizardIsland(root) {
   socket.addEventListener(MSG.WI_VIBE_CTRL, onWiVibeCtrl);
 
   // ── Forfeit queue ─────────────────────────────────────────────────────────
+  // Every client queues every forfeit in the same order and shows it, so the whole
+  // table sees it. The victim taps "I'll do it", everyone else "Seen"; it closes once
+  // all players have tapped. Acks are counted cumulatively (each forfeit needs one
+  // from each other player), so a fast client acking the next forfeit early is safe.
   const pendingForfeits = [];
+  let forfeitsShown = 0;
+  let forfeitAcksIn = 0;
+  let forfeitAckWaiter = null;
+  const onForfeitAck = () => { forfeitAcksIn++; if (forfeitAckWaiter) forfeitAckWaiter(); };
 
   function drainForfeits(onDone) {
     if (pendingForfeits.length === 0) { onDone(); return; }
-    const { text } = pendingForfeits.shift();
-    showForfeitOverlay(text, () => drainForfeits(onDone));
+    const f = pendingForfeits.shift();
+    showForfeitOverlay(f, () => drainForfeits(onDone));
   }
 
-  function showForfeitOverlay(text, onDone) {
-    const box = makeBox('border-color:#8b0000;');
+  function showForfeitOverlay({ victim, text }, onDone) {
+    const index = forfeitsShown++;
+    const need = (index + 1) * otherKeys.length;
+    const isMine = victim === myKey;
+    const box = makeBox('border-color:#8b0000;box-shadow:0 0 40px rgba(180,0,40,0.45);');
     box.innerHTML = `
-      <div style="font-size:14px;font-weight:bold;color:#ff4040;text-align:center;margin-bottom:10px;">💀 Dark Wizard Spell</div>
-      <div style="font-size:13px;color:#e8dfc8;line-height:1.6;margin-bottom:16px;">${esc(text)}</div>
-      <div style="text-align:center;"><button id="f-ok">I'll do it</button></div>
-      <div id="f-wait" style="display:none;font-size:11px;color:#888;text-align:center;margin-top:8px;">Waiting for both to acknowledge…</div>`;
+      <div style="text-align:center;font-size:34px;margin-bottom:2px;">🧙</div>
+      <div style="font-size:14px;font-weight:bold;color:#ff5060;text-align:center;margin-bottom:4px;letter-spacing:1px;">DARK WIZARD FORFEIT</div>
+      <div style="font-size:12px;color:#c9a;text-align:center;margin-bottom:12px;">${isMine ? 'For you' : `For ${esc(gs.players[victim]?.name || '…')}`}</div>
+      <div style="font-size:14px;color:#f0e6d0;line-height:1.6;margin-bottom:16px;background:#1a0810;border:1px solid #5a1020;border-radius:10px;padding:12px;">${esc(text)}</div>
+      <div style="text-align:center;"><button id="f-ok">${isMine ? "I'll do it" : 'Seen'}</button></div>
+      <div id="f-wait" style="display:none;font-size:11px;color:#888;text-align:center;margin-top:8px;">Waiting for everyone to acknowledge…</div>`;
     showOverlay(box);
 
-    let myAck = false, oppAck = false;
-    function tryClose() { if (myAck && oppAck) { closeOverlay(); onDone(); } }
+    let myAck = false;
+    function tryClose() {
+      if (myAck && forfeitAcksIn >= need) { forfeitAckWaiter = null; closeOverlay(); onDone(); }
+    }
+    forfeitAckWaiter = tryClose;
 
     box.querySelector('#f-ok').addEventListener('click', () => {
       box.querySelector('#f-ok').disabled = true;
@@ -1591,9 +2050,6 @@ export function renderWizardIsland(root) {
       socket.send({ type: MSG.WI_FORFEIT_ACK });
       tryClose();
     });
-
-    const onOppAck = () => { socket.removeEventListener(MSG.WI_OPP_FORFEIT_ACK, onOppAck); oppAck = true; tryClose(); };
-    socket.addEventListener(MSG.WI_OPP_FORFEIT_ACK, onOppAck);
   }
 
   // ── Inventory viewer ──────────────────────────────────────────────────────
@@ -1664,8 +2120,11 @@ export function renderWizardIsland(root) {
   // Note: defined earlier as inline function; expose via socket listener
   function processDestGo(destA, destB, destC) {
     pendingDest = null;
+    // A Mercy press that reached us before this turn's moves summons the wizard at the
+    // end of this turn (the server orders it identically for every client).
+    if (gs.pendingMercy != null) { gs.mercySummons = gs.pendingMercy; gs.pendingMercy = null; }
     const dests = { A: destA, B: destB, C: destC };
-    const fmt = d => d === 'wizard' ? 'Wizard Tower' : `Island ${d+1}`;
+    const fmt = d => d === 'wizard' ? 'the Wizard' : `Island ${d+1}`;
     const order = [myKey, ...otherKeys];
     setStatus(order.map(k => `${esc(gs.players[k].name)} → ${fmt(dests[k])}`).join(' · '));
     setActions('');
@@ -1726,12 +2185,21 @@ export function renderWizardIsland(root) {
   socket.addEventListener(MSG.WI_SPELL_PLAY, onSpellPlayOpp);
   socket.addEventListener(MSG.PEER_LEFT, onPeerLeft);
   socket.addEventListener(MSG.PEER_RECONNECTED, onPeerReconnected);
+  socket.addEventListener(MSG.WI_INV_SYNC, onInvSync);
+  socket.addEventListener(MSG.WI_BATTLE_ROLL_READY, onEarlyRollReady);
+  socket.addEventListener(MSG.WI_MERCY_GO, onMercyGo);
+  socket.addEventListener(MSG.WI_OPP_FORFEIT_ACK, onForfeitAck);
 
   const cleanup = () => {
     window.removeEventListener('resize', resizeCanvas);
     if (resizeObs) resizeObs.disconnect();
     canvas.removeEventListener('click', onBoardClick);
     canvas.removeEventListener('mousemove', onBoardHover);
+    canvas.removeEventListener('mouseleave', onBoardLeave);
+    socket.removeEventListener(MSG.WI_INV_SYNC, onInvSync);
+    socket.removeEventListener(MSG.WI_BATTLE_ROLL_READY, onEarlyRollReady);
+    socket.removeEventListener(MSG.WI_MERCY_GO, onMercyGo);
+    socket.removeEventListener(MSG.WI_OPP_FORFEIT_ACK, onForfeitAck);
     socket.removeEventListener(MSG.WI_DEST_GO, onDestGo);
     socket.removeEventListener(MSG.WI_SPELL_PLAY, onSpellPlayOpp);
     socket.removeEventListener(MSG.WI_VIBE_CTRL, onWiVibeCtrl);
@@ -1739,29 +2207,34 @@ export function renderWizardIsland(root) {
     socket.removeEventListener(MSG.PEER_RECONNECTED, onPeerReconnected);
     document.getElementById('wi-reconn-overlay')?.remove();
     clearVibeSession();
+    clearWhisperSession();
     if (activeBattleCleanup) activeBattleCleanup();
     if (animRafId) { cancelAnimationFrame(animRafId); animRafId = null; }
+    if (loopRafId) { cancelAnimationFrame(loopRafId); loopRafId = null; }
+    document.getElementById('wi-styles')?.remove();
     vibeModeBarInstance.destroy();
   };
   window.addEventListener('hashchange', cleanup, { once: true });
 
   // ── Start: show modifier + instructions ───────────────────────────────────
-  const startBox = makeBox();
+  const startBox = makeBox('max-width:400px;');
   startBox.innerHTML = `
-    <div style="font-size:16px;font-weight:bold;color:#c4a0e0;text-align:center;margin-bottom:10px;">⚔ Wizard Island</div>
-    <div style="background:#1a0a2e;border-radius:8px;padding:10px;margin-bottom:12px;">
-      <div style="font-size:12px;font-weight:bold;color:#f0c040;margin-bottom:4px;">🎲 Game Modifier: ${esc(gs.modifier.name)}</div>
-      <div style="font-size:11px;color:#aaa;line-height:1.5;">${esc(gs.modifier.description)}</div>
+    <div style="text-align:center;font-size:40px;line-height:1;margin-bottom:4px;">🧙</div>
+    <div style="font-size:20px;font-weight:bold;color:#e0c0ff;text-align:center;margin-bottom:12px;letter-spacing:1px;">Wizard Island</div>
+    <div style="background:linear-gradient(135deg,#24103e,#140a24);border:1px solid #5c3d8c;border-radius:10px;padding:10px;margin-bottom:12px;">
+      <div style="font-size:12px;font-weight:bold;color:#f0c040;margin-bottom:4px;">🎲 Game mode: ${esc(gs.modifier.name)}</div>
+      <div style="font-size:11px;color:#bbb;line-height:1.5;">${esc(gs.modifier.description)}</div>
     </div>
-    <div style="font-size:11px;color:#888;line-height:1.7;margin-bottom:14px;">
-      🗺 Each round, tap an island (or the buttons below) to move — or tap the tower to attack the Dark Wizard.<br>
-      🃏 Island cards show only their type — you learn the exact card when you collect it (kept in your Hand).<br>
-      📦 Land alone → collect the island card.<br>
-      ⚔ Same island as opponent → battle (first hit wins the card).<br>
-      💀 Dark Wizard: ⚔${gs.wizard.attack} 🛡${gs.wizard.defence} 🧥${gs.wizard.armour} — on hit, reduce any one stat.<br>
-      🎯 Win: reduce Wizard armour to 0, then land one final hit.
+    <div class="wi-rules-list">
+      <div>🗺 Each turn, pick an island to take its card — or the wizard to attack him.</div>
+      <div>🃏 You start with nothing. Hold up to ${gs.players[myKey].maxInventory} attack, defence, stamina or armour cards in any mix; their values add up. Spells don't count.</div>
+      <div>🎲 A swing rolls 1–Attack against 1–Defence; the attack must be higher. Each swing costs 1 stamina, then the other side strikes back.</div>
+      <div>⚔ Two players on one island fight; the first hit wins the card.</div>
+      <div>🧥 A hit takes a piece of armour. Hit by the wizard with none left? Draw a Dark Wizard forfeit.</div>
+      <div>🧙 The wizard (⚔${gs.wizard.attack} 🛡${gs.wizard.defence} 🧥${gs.wizard.armour}) can't see you, but he's drawn to powerful cards — the more an island crackles, the likelier he lands there. If he lands on you, he strikes first.</div>
+      <div>🎯 Hit him to lower a stat. At 0 armour, the next hit kills him and wins the game.</div>
     </div>
-    <div style="text-align:center;"><button id="wi-start">Ready!</button></div>`;
+    <div style="text-align:center;margin-top:14px;"><button id="wi-start" class="wi-roll-btn">Ready!</button></div>`;
   showOverlay(startBox);
   startBox.querySelector('#wi-start').addEventListener('click', () => {
     closeOverlay();

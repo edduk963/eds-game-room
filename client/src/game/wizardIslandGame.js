@@ -31,7 +31,7 @@ export const ATTACK_CARDS = [
 
 export const DEFENCE_CARDS = [
   { type: 'defence', value: 3, label: '+3 Defence', description: '' },
-  { type: 'defence', value: 3, label: '+3 Defence', description: '+3 × the amount of Armour you have.' },
+  { type: 'defence', value: 3, label: '+3 Defence per Armour', description: '+3 × the amount of Armour you have.', perArmour: true },
   { type: 'defence', value: 4, label: '+4 Defence', description: '' },
   { type: 'defence', value: 5, label: '+5 Defence', description: '' },
   { type: 'defence', value: 6, label: '+6 Defence', description: 'On a hit, make opponent spank based on the number they rolled.' },
@@ -54,12 +54,12 @@ export const ARMOUR_CARDS = [
   { type: 'armour', value: 1, label: 'Pants', description: '+1 Armour' },
   { type: 'armour', value: 1, label: 'Shirt', description: '+1 Armour' },
   { type: 'armour', value: 1, label: 'Hat', description: '+1 Armour' },
-  { type: 'armour', value: 1, label: 'Pants +3 Def', description: '+1 Armour, +3 Defence bonus.' },
+  { type: 'armour', value: 1, label: 'Pants +3 Def', description: '+1 Armour, +3 Defence bonus.', defenceBonus: 3 },
   { type: 'armour', value: 0, label: 'Ghost Armour', description: 'Looks like a shirt but counts as nothing.' },
   { type: 'armour', value: 1, label: 'Thorny Armour', description: 'Attacker takes 1 damage every time you are hit.' },
-  { type: 'armour', value: 1, label: 'Underwear +5 Def', description: '+1 Armour, +5 Defence bonus.' },
-  { type: 'armour', value: 1, label: 'Shirt +2 Def', description: '+1 Armour, +2 Defence bonus.' },
-  { type: 'armour', value: 1, label: 'Shirt +2 Def +1 Stam', description: '+1 Armour, +2 Defence bonus, +1 Stamina bonus.' },
+  { type: 'armour', value: 1, label: 'Underwear +5 Def', description: '+1 Armour, +5 Defence bonus.', defenceBonus: 5 },
+  { type: 'armour', value: 1, label: 'Shirt +2 Def', description: '+1 Armour, +2 Defence bonus.', defenceBonus: 2 },
+  { type: 'armour', value: 1, label: 'Shirt +2 Def +1 Stam', description: '+1 Armour, +2 Defence bonus, +1 Stamina bonus.', defenceBonus: 2, staminaBonus: 1 },
 ];
 
 export const SPELL_CARDS = [
@@ -179,20 +179,23 @@ function shuffle(arr, rng) {
 }
 
 // ── Stat getters ───────────────────────────────────────────────────────────
-export function getAttack(player) {
-  const c = player.inventory.find(c => c.type === 'attack');
-  return c ? c.value : 1;
-}
-export function getDefence(player) {
-  const c = player.inventory.find(c => c.type === 'defence');
-  return c ? c.value : 1;
-}
-export function getMaxStamina(player) {
-  const c = player.inventory.find(c => c.type === 'stamina');
-  return c ? c.value : 1;
-}
+// Everyone starts at 0 in every stat. Each stat is the TOTAL of the matching cards
+// in the hand (two +4 attack cards = 8 Attack), plus any bonuses printed on armour.
 export function getArmourCount(player) {
   return player.inventory.filter(c => c.type === 'armour' && c.value > 0).length;
+}
+export function getAttack(player) {
+  return player.inventory.reduce((s, c) => s + (c.type === 'attack' ? c.value : 0), 0);
+}
+export function getDefence(player) {
+  const armour = getArmourCount(player);
+  return player.inventory.reduce((s, c) => {
+    if (c.type === 'defence') s += c.perArmour ? c.value * armour : c.value;
+    return s + (c.defenceBonus || 0);
+  }, 0);
+}
+export function getMaxStamina(player) {
+  return player.inventory.reduce((s, c) => s + (c.type === 'stamina' ? c.value : 0) + (c.staminaBonus || 0), 0);
 }
 
 // ── Game state factory ─────────────────────────────────────────────────────
@@ -216,7 +219,7 @@ export function createGameState(seed, rng, nameA, nameB, nameC) {
   // Wizard starts at a random island
   const wizStartIsland = rngInt(rng, 0, 7);
 
-  let wizAtk = 8, wizDef = 8, wizArm = 5, maxInventory = 5;
+  let wizAtk = 7, wizDef = 7, wizArm = 7, maxInventory = 5;
   if (modifier.name === 'Stronger Wizard') { wizAtk = 13; wizDef = 13; wizArm = 7; }
   if (modifier.name === 'Less Inventory') { maxInventory = 4; }
 
@@ -231,6 +234,7 @@ export function createGameState(seed, rng, nameA, nameB, nameC) {
     },
     wizard: {
       island: wizStartIsland,
+      nextIsland: null,   // where he's heading at the end of this turn (see planWizardMove)
       attack: wizAtk, defence: wizDef, armour: wizArm,
       baseAttack: wizAtk, baseDefence: wizDef, baseArmour: wizArm,
       defeated: false, defeatedBy: null,
@@ -238,6 +242,7 @@ export function createGameState(seed, rng, nameA, nameB, nameC) {
     },
     islands: Array.from({ length: 8 }, () => ({ card: null, locked: false })),
     deck,
+    cardsById: Object.fromEntries(allCards.map(c => [c._id, c])),
     discard: [],
     battleState: null,
     wizardSpellOrder,
@@ -248,6 +253,7 @@ export function createGameState(seed, rng, nameA, nameB, nameC) {
   };
 
   dealIslands(gs);
+  planWizardMove(gs, rng);
   return gs;
 }
 
@@ -293,7 +299,7 @@ export function checkRedeal(gs) {
 //    Deterministic (no RNG) so both clients stay in lockstep: leftovers go to
 //    the discard pile and fresh cards come off the (seed-shuffled) deck, which
 //    reshuffles from the discard when it runs out.
-export function redealIslands(gs) {
+export function redealIslands(gs, rng) {
   for (let i = 0; i < 8; i++) {
     if (gs.islands[i].locked) continue;
     if (gs.islands[i].card) {
@@ -302,6 +308,91 @@ export function redealIslands(gs) {
     }
   }
   dealIslands(gs);
+  if (rng) planWizardMove(gs, rng);
+}
+
+// ── Dark Wizard movement ───────────────────────────────────────────────────
+// The wizard never knows where the players are. Instead he is drawn to power: as
+// soon as the islands are dealt he picks where he'll go at the end of the turn,
+// weighted towards islands holding strong cards. So a juicy card is also the place
+// he's most likely to turn up, and players can read that risk from the board.
+//
+// Weights are whole numbers on purpose: both clients must pick the same island, and
+// integer maths is identical in every browser (floating-point Math.pow is not).
+export function wizardLure(card) {
+  if (!card) return 0;
+  switch (card.type) {
+    case 'attack':
+    case 'defence': return card.value;
+    case 'stamina': return card.value * 2;
+    case 'armour':  return card.value > 0 ? 4 + Math.floor((card.defenceBonus || 0) / 2) : 1;
+    case 'spell':   return card.timing === 'held' ? 3 : 2;
+    default:        return 1;
+  }
+}
+
+// 0 = nothing there, 1 = faint, 2 = strong, 3 = overwhelming — drives the board's
+// "dark magic" glow so players can see roughly how strongly each island pulls him.
+export function lureLevel(card) {
+  const l = wizardLure(card);
+  if (l <= 0) return 0;
+  if (l < 4) return 1;
+  if (l < 7) return 2;
+  return 3;
+}
+
+function lureWeight(card) {
+  const l = wizardLure(card);
+  return 2 + l * l;
+}
+
+// ── Wizard's Whisper ───────────────────────────────────────────────────────
+// Instead of moving, the wizard sometimes casts a whisper over a few islands. Anyone
+// standing there gets a random-pattern vibe for a random time and a private Mercy
+// button (nobody else is told). The first player to press Mercy draws the wizard to
+// their island at the end of the next turn.
+// Kept in check: he never casts in the first 2 turns, never twice within 3 turns,
+// only a 1-in-4 chance when allowed, he doesn't move (so no ambush) on a turn he
+// casts, and he won't cast while a Mercy summons is still waiting.
+export const WHISPER_CHANCE = 25;       // percent, when allowed
+export const WHISPER_COOLDOWN = 3;      // turns between casts
+export function decideWizardAction(gs, rng) {
+  const w = gs.wizard;
+  if (w.defeated) return { type: 'move' };
+  const allowed = gs.turn >= 3
+    && gs.turn - (gs.lastWhisperTurn ?? -99) >= WHISPER_COOLDOWN
+    // Only state every client updates at the same moment (mercySummons is set when the
+    // turn's moves are revealed). pendingMercy arrives over the network at a different
+    // time on each client, so it must never affect this decision.
+    && gs.mercySummons == null;
+  if (!allowed) return { type: 'move' };
+  if (rngInt(rng, 1, 100) > WHISPER_CHANCE) return { type: 'move' };
+  const open = gs.islands.map((_, i) => i).filter(i => !gs.islands[i].locked);
+  const count = Math.min(open.length, playerKeys(gs).length === 3 ? 3 : 2);
+  const islands = [];
+  const pool = [...open];
+  for (let n = 0; n < count; n++) islands.push(pool.splice(rngInt(rng, 0, pool.length - 1), 1)[0]);
+  const durationMs = rngInt(rng, 20, 75) * 1000;
+  gs.lastWhisperTurn = gs.turn;
+  gs.whisperId = gs.turn;
+  return { type: 'whisper', islands, durationMs, id: gs.turn };
+}
+
+// He always moves on (never stays put) and never goes to a locked island.
+export function planWizardMove(gs, rng) {
+  const w = gs.wizard;
+  if (w.defeated) { w.nextIsland = null; return; }
+  const open = gs.islands.map((_, i) => i).filter(i => !gs.islands[i].locked && i !== w.island);
+  const pool = open.length ? open : [w.island];
+  const weights = pool.map(i => lureWeight(gs.islands[i].card));
+  const total = weights.reduce((a, b) => a + b, 0);
+  let r = rngInt(rng, 0, total - 1);
+  let pick = pool[pool.length - 1];
+  for (let j = 0; j < pool.length; j++) {
+    if (r < weights[j]) { pick = pool[j]; break; }
+    r -= weights[j];
+  }
+  w.nextIsland = pick;
 }
 
 // ── Round resolution: takes each player's destination choice ──────────────
@@ -317,7 +408,9 @@ export function resolveDestinations(gs, destA, destB, destC) {
       gs.players[key].prevIsland = dest;
       gs.players[key].island = dest;
     } else {
-      gs.players[key].island = null;
+      // Attacking the wizard: walk to the island he's standing on. prevIsland is left
+      // alone so a retreat goes back to where you came from.
+      gs.players[key].island = gs.wizard.island;
     }
     gs.players[key].choiceSubmitted = false;
   });
@@ -393,18 +486,32 @@ export function planTowerFight(choices) {
   return { type: 'betray_duo_plus_cooperator', betrayers, cooperator: cooperators[0] };
 }
 
-// ── Wizard moves to random unlocked island after turn ─────────────────────
-// attacksPlayer: first player found on the wizard's new island (kept for 2-player
-// callers — identical to before). attacksPlayers: everyone found there, in case more
-// than one player shares that space (only possible with a 3rd player on the board).
+// ── Wizard moves to his planned island after the turn ─────────────────────
+// attacksPlayer: first player found on the wizard's new island. attacksPlayers: everyone
+// found there (more than one is only possible with a 3rd player on the board).
 export function moveWizardAfterTurn(gs, rng) {
-  if (gs.wizard.defeated) return { island: gs.wizard.island, attacksPlayer: null, attacksPlayers: [] };
-  const available = gs.islands.map((isl, i) => isl.locked ? -1 : i).filter(i => i >= 0);
-  if (!available.length) return { island: gs.wizard.island, attacksPlayer: null, attacksPlayers: [] };
-  const newIsland = available[rngInt(rng, 0, available.length - 1)];
+  const from = gs.wizard.island;
+  if (gs.wizard.defeated) return { from, island: from, attacksPlayer: null, attacksPlayers: [] };
+  let target = gs.wizard.nextIsland;
+  let summoned = null;
+  // A player who begged for Mercy draws him straight to their island.
+  if (gs.mercySummons != null && gs.players[gs.mercySummons]) {
+    summoned = gs.mercySummons;
+    const isl = gs.players[summoned].island;
+    if (typeof isl === 'number') target = isl;
+    gs.mercySummons = null;
+  }
+  // The plan was made when the islands were dealt; re-plan if that island has since
+  // been locked (or no plan exists).
+  if (target === null || target === undefined || gs.islands[target]?.locked) {
+    planWizardMove(gs, rng);
+    target = gs.wizard.nextIsland;
+  }
+  const newIsland = target ?? from;
   gs.wizard.island = newIsland;
+  gs.wizard.nextIsland = null;
   const attacksPlayers = playerKeys(gs).filter(k => gs.players[k].island === newIsland);
-  return { island: newIsland, attacksPlayer: attacksPlayers[0] ?? null, attacksPlayers };
+  return { from, island: newIsland, summoned, attacksPlayer: attacksPlayers[0] ?? null, attacksPlayers };
 }
 
 // ── Collect island card ────────────────────────────────────────────────────
@@ -417,26 +524,43 @@ export function collectIslandCard(gs, islandIdx) {
 }
 
 // ── Add card to player (returns action descriptor) ─────────────────────────
-// action: 'spell_added' | 'upgraded' | 'added' | 'no_upgrade' | 'full'
+// action: 'spell_added' (held spell kept in hand) | 'spell_immediate' (takes effect now,
+// never kept) | 'added' | 'full' (hand already holds maxInventory cards — the owner
+// chooses what to drop, then broadcasts the result with applyInventorySync).
+// Armour, attack, defence and stamina all share the one hand of maxInventory cards, in
+// any mix; spells don't count towards it.
 export function addCardToPlayer(player, card) {
   if (card.type === 'spell') {
-    player.spells.push(card);
-    return { action: 'spell_added' };
-  }
-  if (card.type !== 'armour') {
-    const existIdx = player.inventory.findIndex(c => c.type === card.type);
-    if (existIdx >= 0) {
-      const existing = player.inventory[existIdx];
-      if (card.value > existing.value) {
-        player.inventory[existIdx] = card;
-        return { action: 'upgraded', replaced: existing };
-      }
-      return { action: 'no_upgrade', existing, newCard: card };
+    if (card.timing === 'held') {
+      if (!player.spells.some(c => c._id === card._id)) player.spells.push(card);
+      return { action: 'spell_added' };
     }
+    return { action: 'spell_immediate' };
   }
+  // Already applied by an earlier inventory sync from this card's owner.
+  if (player.inventory.some(c => c._id === card._id)) return { action: 'added' };
   if (player.inventory.length >= player.maxInventory) return { action: 'full', newCard: card };
   player.inventory.push(card);
   return { action: 'added' };
+}
+
+// Make another player's hand match what their own client says it is (they made a
+// choice we can't see: what to drop when full, a manual discard, a spell played).
+// Anything that left the hand goes to the discard pile, following the same rules as
+// the owner's own client: lost armour is burnt in armour-burn mode, while a skipped
+// new card (pendingCard) is always just discarded.
+export function applyInventorySync(gs, key, invIds, spellIds, pendingCard) {
+  const p = gs.players[key];
+  if (!p) return;
+  const before = [...p.inventory, ...(pendingCard && !p.inventory.includes(pendingCard) ? [pendingCard] : [])];
+  const keep = new Set(invIds);
+  p.inventory = invIds.map(id => gs.cardsById[id]).filter(Boolean);
+  before.forEach(c => {
+    if (keep.has(c._id)) return;
+    if (c !== pendingCard && gs.armourBurnsMode && c.type === 'armour') return;
+    gs.discard.push(c);
+  });
+  if (Array.isArray(spellIds)) p.spells = spellIds.map(id => gs.cardsById[id]).filter(Boolean);
 }
 
 export function discardFromInventory(gs, playerKey, cardIdx) {
@@ -449,12 +573,12 @@ export function discardFromInventory(gs, playerKey, cardIdx) {
 
 // ── Battle: setup ──────────────────────────────────────────────────────────
 // type: 'pvp' | 'wizard'
-// playerKey: who fights the wizard (for solo wizard battles)
-// islandIdx: island card at stake (for pvp, can be null)
-// combatants: for pvp, the 2 (today's rule) or 3 (free-for-all) keys contesting the
-// island. Omitting it defaults to ['A','B'] — the only case a 2-player game can hit,
-// so existing 2-player pvp battles are unaffected.
-export function startBattle(gs, type, playerKey, islandIdx, combatants) {
+// playerKey: who fights the wizard (solo wizard battles)
+// islandIdx: island card at stake (pvp)
+// combatants: for pvp, the 2 keys (or 3 for a free-for-all) contesting the island.
+// opts.ambush: the wizard landed on this player — he swings first, and the fight is a
+//   single exchange unless opts.endless (a "battles last until stamina runs out" rule).
+export function startBattle(gs, type, playerKey, islandIdx, combatants, opts = {}) {
   if (type === 'pvp') {
     const keys = combatants || ['A', 'B'];
 
@@ -477,8 +601,7 @@ export function startBattle(gs, type, playerKey, islandIdx, combatants) {
       return;
     }
 
-    // Exactly 2 combatants — today's duo mechanic, generalized to any pair of keys
-    // (identical output to before when the pair is ['A','B']).
+    // Two players: the higher Attack goes first (tie-break Defence, then Stamina).
     const [k1, k2] = keys;
     const p1 = gs.players[k1], p2 = gs.players[k2];
     let firstAttacker;
@@ -492,301 +615,184 @@ export function startBattle(gs, type, playerKey, islandIdx, combatants) {
     gs.battleState = {
       type, combatants: keys, islandIdx: islandIdx ?? null,
       attackerKey: firstAttacker,
-      round: 0,
-      cardWinner: null,
-      log: [],
-      ended: false, winner: null, retreated: false,
-      pendingWizardHit: false,
+      round: 0, cardWinner: null, log: [],
+      ended: false, winner: null, retreated: false, pendingWizardHit: false,
       staminaLeft: { [k1]: getMaxStamina(p1), [k2]: getMaxStamina(p2) },
+      staminaMax: { [k1]: getMaxStamina(p1), [k2]: getMaxStamina(p2) },
     };
     gs.phase = 'battle';
     return;
   }
 
-  // Wizard battle: solo playerKey (works the same for A, B, or C).
+  // Wizard battle, one player (A, B or C).
+  const stam = getMaxStamina(gs.players[playerKey]);
   gs.battleState = {
     type, playerKey, islandIdx: islandIdx ?? null,
-    attackerKey: playerKey,
-    round: 0,
-    cardWinner: null,
-    log: [],
-    ended: false, winner: null, retreated: false,
-    pendingWizardHit: false,
-    staminaLeft: { [playerKey]: getMaxStamina(gs.players[playerKey]) },
+    attackerKey: opts.ambush ? 'wizard' : playerKey,
+    ambush: !!opts.ambush, endless: !!opts.endless,
+    round: 0, cardWinner: null, log: [],
+    ended: false, winner: null, retreated: false, pendingWizardHit: false,
+    staminaLeft: { [playerKey]: stam },
+    staminaMax: { [playerKey]: stam },
   };
   gs.phase = 'battle';
 }
 
-// ── Tower: merged-force wizard battle for 2 or 3 cooperators ───────────────
-// Only ever used for the NEW 3-player group-cooperation cases (all-3-cooperate, or
-// 2-cooperate-vs-a-boosted-wizard) — 2-player cooperate+cooperate keeps using its
-// existing "combine attack OR defence, one of us fights" mechanic untouched.
+// ── Tower: merged-force wizard battle for 2 or 3 cooperators (3-player games) ──
 export function startGroupWizardBattle(gs, groupKeys) {
   const totalStamina = groupKeys.reduce((sum, k) => sum + getMaxStamina(gs.players[k]), 0);
   gs.battleState = {
     type: 'wizard', groupKeys, playerKey: null, islandIdx: null,
-    attackerKey: groupKeys[0],
-    round: 0,
-    cardWinner: null,
-    log: [],
-    ended: false, winner: null, retreated: false,
-    pendingWizardHit: false,
+    attackerKey: groupKeys[0], ambush: false, endless: false,
+    round: 0, cardWinner: null, log: [],
+    ended: false, winner: null, retreated: false, pendingWizardHit: false,
     staminaLeft: { GROUP: totalStamina },
+    staminaMax: { GROUP: totalStamina },
   };
   gs.phase = 'battle';
 }
 
-// ── Battle: one round ──────────────────────────────────────────────────────
-// Consumes 6 rng values (fixed, for determinism between clients).
-// Returns { logEntry, events[] }
+// True when a rule in play says every battle lasts until stamina runs out.
+export function battlesAreEndless(gs) {
+  return (gs.activeRules || []).some(r => r.name === 'No Surrender' || r.name === 'Endless Battle');
+}
+
+// ── Battle: dice ───────────────────────────────────────────────────────────
+// One swing: the attacker rolls 1..Attack, the defender rolls 1..Defence, and the
+// attack must be strictly higher to hit. A stat of 0 rolls 0, so 0 Attack can never
+// hit and 0 Defence is always hit. Always uses exactly two rng values, which keeps
+// every client's dice in step.
+export function rollSwing(rng, atkStat, defStat) {
+  const a = rngInt(rng, 1, Math.max(1, atkStat));
+  const d = rngInt(rng, 1, Math.max(1, defStat));
+  const atkRoll = atkStat > 0 ? a : 0;
+  const defRoll = defStat > 0 ? d : 0;
+  return { atkRoll, defRoll, atkStat, defStat, hit: atkRoll > defRoll };
+}
+
+// A landed hit takes one armour. With no armour left: a hit from the Dark Wizard
+// means drawing a Dark Wizard forfeit; a hit from another player just lands (and
+// the "Naked Hit Edge" rule, if in play, is shown by the screen).
+function hitPlayer(gs, key, byWizard, events, attackerKey) {
+  const p = gs.players[key];
+  const idx = p.inventory.findIndex(c => c.type === 'armour' && c.value > 0);
+  if (idx >= 0) {
+    const removed = p.inventory.splice(idx, 1)[0];
+    if (!gs.armourBurnsMode) gs.discard.push(removed);
+    events.push({ type: 'armour_lost', player: key, card: removed });
+  } else if (byWizard) {
+    events.push({ type: 'wizard_spell_draw', player: key, winner: 'wizard' });
+  } else {
+    events.push({ type: 'naked_hit', player: key, by: attackerKey });
+  }
+}
+
+// ── Battle: one exchange ───────────────────────────────────────────────────
+// Every Roll is one exchange: the attacker swings, then the defender retaliates.
+// Each swing costs the swinger 1 stamina, and with no stamina left you can't swing
+// (you still defend). Returns { logEntry, events[] }; logEntry.swings lists each swing.
 export function doBattleRound(gs, rng) {
   const bs = gs.battleState;
   if (!bs || bs.ended) return null;
-
-  // New 3-player paths — each is a self-contained, deterministic branch that never
-  // touches gs.players.A/B directly, so the classic 2-player logic below (which always
-  // assumes exactly A and B) is completely untouched by these.
   if (bs.type === 'pvp' && bs.mode === 'ffa') return doBattleRoundFFA(gs, rng);
-  if (bs.type === 'wizard' && bs.groupKeys) return doBattleRoundGroup(gs, rng);
-  if (bs.type === 'wizard' && bs.playerKey !== 'A' && bs.playerKey !== 'B') return doBattleRoundSolo(gs, rng, bs.playerKey);
-  if (bs.type === 'pvp' && bs.combatants && !(bs.combatants.includes('A') && bs.combatants.includes('B'))) {
-    return doBattleRoundDuo(gs, rng, bs.combatants);
-  }
-
-  bs.round++;
-  const pA = gs.players.A, pB = gs.players.B;
-
-  // Always consume 6 rolls regardless of battle type
-  const rA_atk = rngInt(rng, 1, Math.max(1, getAttack(pA)));
-  const rB_def = rngInt(rng, 1, Math.max(1, getDefence(pB)));
-  const rB_atk = rngInt(rng, 1, Math.max(1, getAttack(pB)));
-  const rA_def = rngInt(rng, 1, Math.max(1, getDefence(pA)));
-  const rW_atk = rngInt(rng, 1, Math.max(1, gs.wizard.attack));
-  const rW_def = rngInt(rng, 1, Math.max(1, gs.wizard.defence));
-
-  const events = [];
-  let logEntry = { round: bs.round };
-
-  if (bs.type === 'pvp') {
-    const atk = bs.attackerKey;
-    const def = atk === 'A' ? 'B' : 'A';
-    const atkRoll = atk === 'A' ? rA_atk : rB_atk;
-    const defRoll = def === 'A' ? rA_def : rB_def;
-    const hit = atkRoll > defRoll;
-
-    logEntry = {
-      ...logEntry, type: 'pvp', attacker: atk, defender: def,
-      atkRoll, defRoll, atkStat: atk === 'A' ? getAttack(pA) : getAttack(pB),
-      defStat: def === 'A' ? getDefence(pA) : getDefence(pB), hit,
-    };
-
-    if (hit) {
-      if (!bs.cardWinner) bs.cardWinner = atk;
-      const defPlayer = gs.players[def];
-      if (getArmourCount(defPlayer) > 0) {
-        const idx = defPlayer.inventory.findIndex(c => c.type === 'armour' && c.value > 0);
-        const removed = defPlayer.inventory.splice(idx, 1)[0];
-        if (!gs.armourBurnsMode) gs.discard.push(removed);
-        events.push({ type: 'armour_lost', player: def, card: removed });
-      } else {
-        events.push({ type: 'wizard_spell_draw', player: def, winner: atk });
-      }
-    }
-
-    bs.staminaLeft[atk] = Math.max(0, bs.staminaLeft[atk] - 1);
-    bs.attackerKey = def; // swap for next round
-
-    logEntry.staminaLeft = { ...bs.staminaLeft };
-    if (bs.staminaLeft.A <= 0 && bs.staminaLeft.B <= 0) {
-      bs.ended = true; bs.winner = bs.cardWinner;
-    }
-
-  } else {
-    // Wizard battle
-    const pk = bs.playerKey;
-    const player = gs.players[pk];
-    const pAtkRoll = pk === 'A' ? rA_atk : rB_atk;
-    const pDefRoll = pk === 'A' ? rA_def : rB_def;
-    const coopAtkBoost = bs._coopAtkBoost ?? 0;
-    const coopDefBoost = bs._coopDefBoost ?? 0;
-    const effectivePAtkRoll = pAtkRoll + coopAtkBoost;
-    const effectivePDefRoll = pDefRoll + coopDefBoost;
-    const playerHitsWiz = effectivePAtkRoll > rW_def;
-    const wizHitsPlayer = rW_atk > effectivePDefRoll;
-
-    logEntry = {
-      ...logEntry, type: 'wizard', playerKey: pk,
-      pAtkRoll: effectivePAtkRoll, wDefRoll: rW_def, pAtkStat: getAttack(player) + coopAtkBoost,
-      wAtkRoll: rW_atk, pDefRoll: effectivePDefRoll, pDefStat: getDefence(player) + coopDefBoost,
-      wizAtk: gs.wizard.attack, wizDef: gs.wizard.defence, wizArm: gs.wizard.armour,
-      playerHitsWiz, wizHitsPlayer,
-    };
-
-    if (playerHitsWiz) {
-      // If wizard armour already 0, this hit kills wizard
-      if (gs.wizard.armour === 0) {
-        killWizard(gs, pk);
-        events.push({ type: 'wizard_killed', player: pk });
-      } else {
-        bs.pendingWizardHit = true;
-        events.push({ type: 'player_hits_wizard', player: pk });
-      }
-    }
-
-    if (wizHitsPlayer && !bs.ended) {
-      if (getArmourCount(player) > 0) {
-        const idx = player.inventory.findIndex(c => c.type === 'armour' && c.value > 0);
-        const removed = player.inventory.splice(idx, 1)[0];
-        if (!gs.armourBurnsMode) gs.discard.push(removed);
-        events.push({ type: 'armour_lost', player: pk, card: removed });
-      } else {
-        events.push({ type: 'wizard_spell_draw', player: pk, winner: 'wizard' });
-      }
-    }
-
-    bs.staminaLeft[pk] = Math.max(0, bs.staminaLeft[pk] - 1);
-    logEntry.staminaLeft = { ...bs.staminaLeft };
-
-    if (!bs.ended && bs.staminaLeft[pk] <= 0) {
-      bs.ended = true; bs.winner = 'wizard';
-    }
-  }
-
-  bs.log.push(logEntry);
-  return { logEntry, events };
+  if (bs.type === 'pvp') return doPvpExchange(gs, rng);
+  return doWizardExchange(gs, rng);
 }
 
-// ── 3-player battle branches ────────────────────────────────────────────────
-// None of these are reachable from a 2-player game (see the guards at the top of
-// doBattleRound above), so they carry no 2-player compatibility burden — each just
-// needs to be internally deterministic, which a pure function of shared gs state is.
-
-// Solo wizard battle for a player who isn't A or B (i.e. C) — same shape as the
-// classic A/B solo branch above, generalized to any single key.
-function doBattleRoundSolo(gs, rng, pk) {
+// Island duel. The first player to land a hit wins the island card; the fight carries
+// on until both are out of stamina.
+function doPvpExchange(gs, rng) {
   const bs = gs.battleState;
   bs.round++;
-  const player = gs.players[pk];
-  const pAtkRoll = rngInt(rng, 1, Math.max(1, getAttack(player)));
-  const pDefRoll = rngInt(rng, 1, Math.max(1, getDefence(player)));
-  const wAtkRoll = rngInt(rng, 1, Math.max(1, gs.wizard.attack));
-  const wDefRoll = rngInt(rng, 1, Math.max(1, gs.wizard.defence));
-  const coopAtkBoost = bs._coopAtkBoost ?? 0;
-  const coopDefBoost = bs._coopDefBoost ?? 0;
-  const effectivePAtkRoll = pAtkRoll + coopAtkBoost;
-  const effectivePDefRoll = pDefRoll + coopDefBoost;
-  const playerHitsWiz = effectivePAtkRoll > wDefRoll;
-  const wizHitsPlayer = wAtkRoll > effectivePDefRoll;
-
-  const logEntry = {
-    round: bs.round, type: 'wizard', playerKey: pk,
-    pAtkRoll: effectivePAtkRoll, wDefRoll, pAtkStat: getAttack(player) + coopAtkBoost,
-    wAtkRoll, pDefRoll: effectivePDefRoll, pDefStat: getDefence(player) + coopDefBoost,
-    wizAtk: gs.wizard.attack, wizDef: gs.wizard.defence, wizArm: gs.wizard.armour,
-    playerHitsWiz, wizHitsPlayer,
-  };
+  const [k1, k2] = bs.combatants;
+  const first = bs.attackerKey;
+  const second = first === k1 ? k2 : k1;
+  const swings = [];
   const events = [];
 
-  if (playerHitsWiz) {
-    if (gs.wizard.armour === 0) {
-      killWizard(gs, pk);
-      events.push({ type: 'wizard_killed', player: pk });
-    } else {
-      bs.pendingWizardHit = true;
-      events.push({ type: 'player_hits_wizard', player: pk });
+  for (const [s, t] of [[first, second], [second, first]]) {
+    if (bs.staminaLeft[s] <= 0) { swings.push({ by: s, vs: t, skipped: true }); continue; }
+    bs.staminaLeft[s]--;
+    const sw = rollSwing(rng, getAttack(gs.players[s]), getDefence(gs.players[t]));
+    swings.push({ by: s, vs: t, ...sw });
+    if (sw.hit) {
+      if (!bs.cardWinner) bs.cardWinner = s;
+      hitPlayer(gs, t, false, events, s);
     }
   }
 
-  if (wizHitsPlayer && !bs.ended) {
-    if (getArmourCount(player) > 0) {
-      const idx = player.inventory.findIndex(c => c.type === 'armour' && c.value > 0);
-      const removed = player.inventory.splice(idx, 1)[0];
-      if (!gs.armourBurnsMode) gs.discard.push(removed);
-      events.push({ type: 'armour_lost', player: pk, card: removed });
-    } else {
-      events.push({ type: 'wizard_spell_draw', player: pk, winner: 'wizard' });
-    }
-  }
-
-  bs.staminaLeft[pk] = Math.max(0, bs.staminaLeft[pk] - 1);
-  logEntry.staminaLeft = { ...bs.staminaLeft };
-  if (!bs.ended && bs.staminaLeft[pk] <= 0) { bs.ended = true; bs.winner = 'wizard'; }
-
-  bs.log.push(logEntry);
-  return { logEntry, events };
-}
-
-// Island duel between any 2 of the 3 players (at least one of whom isn't A or B) —
-// the same round-robin "both roll every round, first hit wins the card, battle runs
-// until both are out of stamina" mechanic as the classic A/B duo, just generalized
-// to whichever pair is actually contesting the island.
-function doBattleRoundDuo(gs, rng, combatants) {
-  const bs = gs.battleState;
-  bs.round++;
-  const [k1, k2] = combatants;
-  const p1 = gs.players[k1], p2 = gs.players[k2];
-  const r1_atk = rngInt(rng, 1, Math.max(1, getAttack(p1)));
-  const r2_def = rngInt(rng, 1, Math.max(1, getDefence(p2)));
-  const r2_atk = rngInt(rng, 1, Math.max(1, getAttack(p2)));
-  const r1_def = rngInt(rng, 1, Math.max(1, getDefence(p1)));
-
-  const atk = bs.attackerKey;
-  const def = atk === k1 ? k2 : k1;
-  const atkRoll = atk === k1 ? r1_atk : r2_atk;
-  const defRoll = def === k1 ? r1_def : r2_def;
-  const hit = atkRoll > defRoll;
-
-  const logEntry = {
-    round: bs.round, type: 'pvp', attacker: atk, defender: def,
-    atkRoll, defRoll, atkStat: getAttack(gs.players[atk]), defStat: getDefence(gs.players[def]), hit,
-  };
-  const events = [];
-
-  if (hit) {
-    if (!bs.cardWinner) bs.cardWinner = atk;
-    const defPlayer = gs.players[def];
-    if (getArmourCount(defPlayer) > 0) {
-      const idx = defPlayer.inventory.findIndex(c => c.type === 'armour' && c.value > 0);
-      const removed = defPlayer.inventory.splice(idx, 1)[0];
-      if (!gs.armourBurnsMode) gs.discard.push(removed);
-      events.push({ type: 'armour_lost', player: def, card: removed });
-    } else {
-      events.push({ type: 'wizard_spell_draw', player: def, winner: atk });
-    }
-  }
-
-  bs.staminaLeft[atk] = Math.max(0, bs.staminaLeft[atk] - 1);
-  bs.attackerKey = def;
-  logEntry.staminaLeft = { ...bs.staminaLeft };
+  const logEntry = { round: bs.round, type: 'exchange', swings, staminaLeft: { ...bs.staminaLeft } };
   if (bs.staminaLeft[k1] <= 0 && bs.staminaLeft[k2] <= 0) {
     bs.ended = true; bs.winner = bs.cardWinner;
   }
-
   bs.log.push(logEntry);
   return { logEntry, events };
 }
 
-// Island free-for-all between all 3 players — turn order rotates through bs.order;
-// the current attacker's chosen target (bs.targetKey, set before rolling) is attacked;
-// the first landed hit wins the card outright and ends the battle immediately. A miss
-// just rotates the attack to the next player in order.
+// Player (or a cooperating group) vs the Dark Wizard. The wizard has no stamina:
+// - The player attacked him: player swings, wizard retaliates, until the player is out
+//   of stamina or retreats.
+// - He landed on the player (ambush): he swings, the player retaliates once if they
+//   have stamina, and he moves on — unless battles are endless, in which case it goes
+//   on until the player's stamina runs out.
+// A hit on him sets pendingWizardHit; the hitter then picks a stat to lower
+// (reduceWizardStat). A hit when his armour is already 0 kills him.
+function doWizardExchange(gs, rng) {
+  const bs = gs.battleState;
+  bs.round++;
+  const keys = bs.groupKeys || [bs.playerKey];
+  const side = bs.groupKeys ? 'GROUP' : bs.playerKey;
+  const order = bs.ambush ? ['wizard', 'player'] : ['player', 'wizard'];
+  const swings = [];
+  const events = [];
+
+  for (const who of order) {
+    if (bs.ended) break;
+    const atk = keys.reduce((s, k) => s + getAttack(gs.players[k]), 0) + (bs._coopAtkBoost ?? 0);
+    const def = keys.reduce((s, k) => s + getDefence(gs.players[k]), 0) + (bs._coopDefBoost ?? 0);
+    if (who === 'player') {
+      if (bs.staminaLeft[side] <= 0) { swings.push({ by: side, vs: 'wizard', skipped: true }); continue; }
+      bs.staminaLeft[side]--;
+      const sw = rollSwing(rng, atk, gs.wizard.defence);
+      swings.push({ by: side, vs: 'wizard', ...sw });
+      if (sw.hit) {
+        if (gs.wizard.armour === 0) {
+          killWizard(gs, bs.groupKeys ? keys.slice() : bs.playerKey);
+          events.push({ type: 'wizard_killed', player: keys[0], ...(bs.groupKeys ? { group: keys } : {}) });
+        } else {
+          bs.pendingWizardHit = true;
+          events.push({ type: 'player_hits_wizard', player: keys[0], ...(bs.groupKeys ? { group: keys } : {}) });
+        }
+      }
+    } else {
+      const sw = rollSwing(rng, gs.wizard.attack, def);
+      swings.push({ by: 'wizard', vs: side, ...sw });
+      if (sw.hit) keys.forEach(k => hitPlayer(gs, k, true, events));
+    }
+  }
+
+  const logEntry = { round: bs.round, type: 'exchange', swings, staminaLeft: { ...bs.staminaLeft } };
+  if (!bs.ended) {
+    if (bs.ambush && !bs.endless) { bs.ended = true; bs.winner = null; }
+    else if (bs.staminaLeft[side] <= 0) { bs.ended = true; bs.winner = 'wizard'; }
+  }
+  bs.log.push(logEntry);
+  return { logEntry, events };
+}
+
+// Island free-for-all between all 3 players: turn order rotates through bs.order; the
+// current attacker picks a target (bs.targetKey) before rolling. The first landed hit
+// wins the card and ends the battle; a miss passes the attack to the next player.
 function doBattleRoundFFA(gs, rng) {
   const bs = gs.battleState;
   bs.round++;
   const atk = bs.attackerKey;
   const def = bs.targetKey;
-  const atkP = gs.players[atk], defP = gs.players[def];
-  const atkRoll = rngInt(rng, 1, Math.max(1, getAttack(atkP)));
-  const defRoll = rngInt(rng, 1, Math.max(1, getDefence(defP)));
-  const hit = atkRoll > defRoll;
-
-  const logEntry = {
-    round: bs.round, type: 'pvp', attacker: atk, defender: def,
-    atkRoll, defRoll, atkStat: getAttack(atkP), defStat: getDefence(defP), hit,
-  };
+  const sw = rollSwing(rng, getAttack(gs.players[atk]), getDefence(gs.players[def]));
+  const logEntry = { round: bs.round, type: 'exchange', swings: [{ by: atk, vs: def, ...sw }] };
   const events = [];
 
-  if (hit) {
+  if (sw.hit) {
     bs.cardWinner = atk;
     bs.ended = true;
     bs.winner = atk;
@@ -796,64 +802,11 @@ function doBattleRoundFFA(gs, rng) {
     const idx = order.indexOf(atk);
     bs.attackerKey = order[(idx + 1) % order.length];
     bs.targetKey = null;
-  }
-
-  bs.log.push(logEntry);
-  return { logEntry, events };
-}
-
-// Merged-force wizard battle (2 or 3 cooperators fighting together as one). Combined
-// attack/defence come from summing every cooperator's stats; the shared stamina pool
-// is the sum of theirs too. A wizard hit is spread across the whole group — each
-// member with armour loses a piece, each member with none draws their own spell.
-function doBattleRoundGroup(gs, rng) {
-  const bs = gs.battleState;
-  bs.round++;
-  const keys = bs.groupKeys;
-  const groupAtk = keys.reduce((sum, k) => sum + getAttack(gs.players[k]), 0);
-  const groupDef = keys.reduce((sum, k) => sum + getDefence(gs.players[k]), 0);
-  const pAtkRoll = rngInt(rng, 1, Math.max(1, groupAtk));
-  const pDefRoll = rngInt(rng, 1, Math.max(1, groupDef));
-  const wAtkRoll = rngInt(rng, 1, Math.max(1, gs.wizard.attack));
-  const wDefRoll = rngInt(rng, 1, Math.max(1, gs.wizard.defence));
-  const playerHitsWiz = pAtkRoll > wDefRoll;
-  const wizHitsPlayer = wAtkRoll > pDefRoll;
-
-  const logEntry = {
-    round: bs.round, type: 'wizard_group', groupKeys: keys,
-    pAtkRoll, wDefRoll, pAtkStat: groupAtk, wAtkRoll, pDefRoll, pDefStat: groupDef,
-    wizAtk: gs.wizard.attack, wizDef: gs.wizard.defence, wizArm: gs.wizard.armour,
-    playerHitsWiz, wizHitsPlayer,
-  };
-  const events = [];
-
-  if (playerHitsWiz) {
-    if (gs.wizard.armour === 0) {
-      killWizard(gs, keys.slice());
-      events.push({ type: 'wizard_killed', player: keys[0], group: keys });
-    } else {
-      bs.pendingWizardHit = true;
-      events.push({ type: 'player_hits_wizard', player: keys[0], group: keys });
+    // Nobody can ever hit (everyone has 0 Attack): stop after a full lap.
+    if (bs.round >= order.length && order.every(k => getAttack(gs.players[k]) <= 0)) {
+      bs.ended = true; bs.winner = null;
     }
   }
-
-  if (wizHitsPlayer && !bs.ended) {
-    keys.forEach(k => {
-      const p = gs.players[k];
-      if (getArmourCount(p) > 0) {
-        const idx = p.inventory.findIndex(c => c.type === 'armour' && c.value > 0);
-        const removed = p.inventory.splice(idx, 1)[0];
-        if (!gs.armourBurnsMode) gs.discard.push(removed);
-        events.push({ type: 'armour_lost', player: k, card: removed });
-      } else {
-        events.push({ type: 'wizard_spell_draw', player: k, winner: 'wizard' });
-      }
-    });
-  }
-
-  bs.staminaLeft.GROUP = Math.max(0, bs.staminaLeft.GROUP - 1);
-  logEntry.staminaLeft = { ...bs.staminaLeft };
-  if (!bs.ended && bs.staminaLeft.GROUP <= 0) { bs.ended = true; bs.winner = 'wizard'; }
 
   bs.log.push(logEntry);
   return { logEntry, events };

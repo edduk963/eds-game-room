@@ -199,6 +199,7 @@ wss.on('connection', (ws) => {
       s.wiDestReady = {}; s.wiDest = {};
       s.wiCoopChoice = {};
       s.wiTowerRoles = null;
+      s.wiMercyDone = null;
       s.soHostCommit = null; s.soGuestCommit = null;
       s.soAutoCommitTimer = null; s.soPowerTimer = null;
       s.soPowerPlays = {}; s.soChickenStop = null; s.soChickenTimer = null;
@@ -560,6 +561,35 @@ wss.on('connection', (ws) => {
         // a given intensity/pattern update or early stop to themselves.
         ...(['A', 'B', 'C'].includes(msg.target) ? { target: msg.target } : {}),
       }, ws);
+      return;
+    }
+
+    // A player's resulting hand after a private choice (drop when full, discard, play a
+    // spell) — relayed so every client keeps identical stats. Card ids only.
+    if (msg.type === 'wi_inv_sync') {
+      const ids = (v) => Array.isArray(v) ? v.filter(n => Number.isInteger(n) && n >= 0 && n < 1000).slice(0, 64) : [];
+      broadcast(s, {
+        type: 'wi_inv_sync', role,
+        reason: msg.reason === 'manual' ? 'manual' : 'card',
+        seq: Number.isInteger(msg.seq) ? msg.seq : 0,
+        inv: ids(msg.inv), spells: ids(msg.spells),
+      }, ws);
+      return;
+    }
+
+    // Wizard's Whisper: only the FIRST Mercy press per whisper counts. It goes to every
+    // client, presser included, so they all agree on who summoned the wizard.
+    if (msg.type === 'wi_mercy' && Number.isInteger(msg.id)) {
+      if (s.wiMercyDone !== msg.id) {
+        s.wiMercyDone = msg.id;
+        broadcast(s, { type: 'wi_mercy_go', role, id: msg.id });
+      }
+      return;
+    }
+
+    // Two cooperating players: the fighter's choice of which stat to combine.
+    if (msg.type === 'wi_coop_combine' && ['attack', 'defence'].includes(msg.stat)) {
+      broadcast(s, { type: 'wi_coop_combine', stat: msg.stat }, ws);
       return;
     }
 

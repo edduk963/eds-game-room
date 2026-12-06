@@ -1,163 +1,114 @@
 # Wizard Island
 
-A 2-player strategic card game. Explore 8 islands, collect powerful cards, and defeat the Dark Wizard before your opponent does.
+A 2–3 player card game. Explore 8 islands, collect cards, and defeat the Dark Wizard,
+a computer-controlled enemy who roams the islands.
 
 ---
 
 ## Setup
 
-- 8 islands are arranged in a circle around the Dark Wizard's tower.
-- One card is dealt face-up to each island at the start of every round.
-- A **Game Modifier** card is drawn at the start and may alter rules (e.g. stronger wizard, reduced inventory).
-- The Dark Wizard begins on a random island.
+- 8 islands sit in a circle around the Dark Wizard's tower.
+- A **game mode** card is drawn at the start and may change the rules (e.g. Stronger Wizard, Less Inventory).
+- Everyone starts with **0 Attack, 0 Defence, 0 Stamina and no armour**.
+- The Dark Wizard starts on a random island with **⚔ 7 Attack · 🛡 7 Defence · 🧥 7 Armour** (Stronger Wizard: 13 / 13 / 7). He has no stamina.
 
 ---
 
-## Each Round
+## Each Turn
 
-### 1. Choose a Destination
-
-Both players secretly choose where to go:
-
-- **An island (1–8)** — to collect its card, or battle your opponent for it.
-- **The Dark Wizard's Tower** — to attack the Dark Wizard directly.
-
-Choices are hidden. Once both players have chosen, tokens move simultaneously.
+1. **Deal.** One card is dealt face-down to each open island. Only the card's *type* shows (⚔ 🛡 ❤ 🧥 🔮).
+2. **Choose.** Everyone secretly picks an island, or the wizard to attack him (needs at least 1 stamina).
+3. **Resolve.**
+   - Alone on an island → take its card.
+   - Two players on one island → island battle; the first hit wins the card. (Three players → free-for-all.)
+   - One player attacks the wizard → wizard battle.
+   - Two or more attack the wizard → cooperate or betray (below).
+4. **The wizard acts** (see *The Dark Wizard*). If he lands on a player, he attacks them.
+5. **Redeal.** Cards nobody took go to the discard pile; every open island gets a fresh card.
 
 ---
 
-### 2. Resolve Destinations
+## Your Hand
 
-#### Land alone on an island
-You collect the card. No contest.
+- Hold up to **5 cards** of attack, defence, stamina and armour, **in any mix**.
+- Each stat is the **total** of its cards: two attack cards of +4 and +5 give 9 Attack.
+- Some armour adds a bonus (e.g. *Pants +3 Def*), and one defence card gives +3 per piece of armour you wear.
+- Hand full? Drop a card to make room, or leave the new one.
+- You can discard a card from your hand while choosing where to move.
+- **Spells** don't take a slot. *Immediate* spells take effect when picked up and are discarded. *Keep* spells stay in your hand until you play them.
 
-#### Land on the same island as your opponent
-A **PvP battle** begins. The winner takes the island card.
-
-#### Both go to the Tower
-A **cooperate or betray** choice is presented:
-
-| You \ Opponent | Cooperate | Betray |
+| Stat | Start | Set by |
 |---|---|---|
-| **Cooperate** | Fight together — combine attack or defence | Opponent sides with the wizard against you |
-| **Betray** | You side with the wizard against opponent | You both fight separately — both draw a Dark Wizard spell |
-
-#### One player goes to the Tower
-That player fights the Dark Wizard alone.
-
----
-
-### 3. The Dark Wizard Moves
-
-After all player actions resolve, the Dark Wizard moves to a **random island**.
-
-- If a player is on that island, the wizard **attacks them immediately**.
-- This happens every round, regardless of what the players did.
+| ⚔ Attack | 0 | Sum of attack cards |
+| 🛡 Defence | 0 | Sum of defence cards + armour bonuses |
+| ❤ Stamina | 0 | Sum of stamina cards (+ bonuses) — swings per fight |
+| 🧥 Armour | 0 | Number of armour cards |
 
 ---
 
-### 4. Redeal
+## Fighting
 
-If all islands are empty after the round, all cards are reshuffled and redealt to the islands.
+**A swing:** the attacker rolls 1 to their Attack, the defender rolls 1 to their Defence. The attack must be **higher** to hit. A stat of 0 rolls 0: with 0 Attack you can't hit, and with 0 Defence every swing hits you.
 
----
+**An exchange** (one press of Roll): the attacker swings, then the defender swings back. Each swing costs the swinger **1 stamina**. With no stamina you can't swing, but you still defend.
 
-## Cards
+**A hit** takes one piece of armour. If you're hit **by the wizard** with no armour left, you draw a **Dark Wizard forfeit**. A hit from another player with no armour left has no extra effect (unless *Naked Hit Edge* is in play).
 
-All card types are shuffled into a single deck and dealt to islands.
+### Island battle (player vs player)
+- Higher Attack swings first (ties: Defence, then Stamina).
+- The first hit wins the island card. The fight continues until both are out of stamina.
 
-### Inventory Cards
-These are kept in your inventory (max **5 slots**, unless a modifier changes this). Only one card of each type can be held — if you find a better one, you can swap it out.
+### Attacking the wizard
+- You swing, he strikes back, until you run out of stamina or retreat.
+- When you hit him, lower one of his stats by 1: Attack, Defence or Armour.
+- Once his armour is **0**, the next hit **kills him and wins the game**.
 
-| Type | Icon | Effect |
+### When the wizard lands on you (ambush)
+- He strikes first, then you get one swing back if you have stamina. Then he moves on.
+- If *No Surrender* or *Endless Battle* is in play, it lasts until your stamina runs out.
+
+### Cooperate or betray (two or more at the wizard)
+Everyone at the wizard secretly chooses.
+
+| | Cooperate | Betray |
 |---|---|---|
-| **Attack** | ⚔ | Sets your maximum attack die (default: 1) |
-| **Defence** | 🛡 | Sets your maximum defence die (default: 1) |
-| **Stamina** | ❤ | Sets your maximum attacks per battle (default: 1) |
-| **Armour** | 🧥 | Each armour card absorbs **one hit** before you take the penalty |
+| **Cooperate** | One fights with the other's Attack *or* Defence added (the fighter chooses) | The betrayer's stats are added to the wizard |
+| **Betray** | — | Each fights him alone, after drawing a forfeit |
 
-### Spell Cards
-Spells have no inventory limit. Two types:
-
-- **Immediate** — activated automatically when collected.
-- **Held** — saved in your spell hand and played whenever you choose.
-
-Held spells appear as buttons at the bottom of the screen. Tap one to read it and decide whether to play it.
+With three players, the majority decides (see `planTowerFight` in `wizardIslandGame.js`).
 
 ---
 
-## Battle
+## The Dark Wizard
 
-### PvP Battle (player vs player)
+The wizard is a computer player. **He never knows where the players are.**
 
-1. The player with the higher **Attack** stat goes first. Ties broken by Defence, then Stamina.
-2. The attacker rolls up to their **Attack** value. The defender rolls up to their **Defence** value.
-3. A hit lands if the **attack roll beats the defence roll**.
-4. **First hit wins the island card** (but battle continues until stamina runs out or a player retreats).
-5. Each attack uses one point of stamina. When stamina runs out, battle ends.
-6. Players alternate attacker/defender each round.
+**He is drawn to power.** As soon as the islands are dealt, he picks where he'll go at the end of the turn, favouring islands with strong cards. Each card has a *lure* value, and an island's chance is `2 + lure²`:
 
-### Wizard Battle (player vs Dark Wizard)
+| Card | Lure |
+|---|---|
+| Attack / Defence | its value |
+| Stamina | value × 2 |
+| Armour | 4 (+ half its defence bonus); Ghost Armour 1 |
+| Spell | 3 (keep) / 2 (immediate) |
+| Empty island | 0 |
 
-The Dark Wizard's stats: ⚔ **8** · 🛡 **8** · 🧥 **5 Armour** (may be modified).
+He always moves to a new island and never to a locked one. The board shows each island's pull as a purple glow with 0–3 orbiting sparks. The juiciest card is also the likeliest ambush. In testing he picked a top-value island about half the time.
 
-Each round consists of two phases:
-1. **Player attacks** → Wizard defends.
-2. **Wizard attacks** → Player defends.
+**Premonition** (spell) marks his next island for you alone, for 3 turns.
 
-After each round, the **fighting player** can choose to:
-- **Continue** into another round (if they still have stamina).
-- **Retreat** to any island of their choice.
-
-> Some cards may restrict retreat until stamina is depleted or a set number of rounds are completed.
-
-#### Hitting the Wizard
-When the player lands a hit:
-- If the wizard still has armour, choose which stat to reduce: **Attack**, **Defence**, or **Armour**.
-- If the wizard's armour is already at **0**, the next hit **kills the wizard** — you win the game.
-
-#### Taking a Hit with No Armour
-If you are hit and have no armour cards, you must **draw a Dark Wizard spell** — an unpleasant forfeit drawn from a separate deck.
+### Wizard's Whisper
+Sometimes he casts a whisper **instead of moving**:
+- Never before turn 3, never twice within 3 turns, and only a 1-in-4 chance when allowed.
+- He picks 2 random islands (3 with three players). Anyone standing on one gets a vibe in a **random pattern for 20–75 seconds**, plus a private **🙏 Mercy** button. Nobody else is told.
+- Pressing Mercy stops your vibe. The **first** press (the server decides who was first) draws the wizard to that player's island at the end of the next turn, where he ambushes as normal.
+- He doesn't move or ambush on a turn he casts, and won't cast again while a Mercy summons is waiting.
 
 ---
 
-## Stats Summary
+## Dark Wizard Forfeits
 
-| Stat | Default | Set by |
-|---|---|---|
-| Attack | 1 | Attack card in inventory |
-| Defence | 1 | Defence card in inventory |
-| Stamina | 1 | Stamina card in inventory |
-| Armour | 0 | Count of armour cards held |
-
-Higher stat cards replace lower ones (you choose whether to swap if equal).
-
----
-
-## Winning
-
-**Reduce the Dark Wizard's armour to 0, then land one final hit.**
-
-When his armour hits zero it is flagged — the next successful attack by any player kills him and wins the game.
-
----
-
-## Dark Wizard Spell Cards
-
-Drawn when:
-- You are hit with **no armour**.
-- Both players **betray** at the tower (both draw one).
-
-These are forfeits drawn from a separate Dark Wizard spell pool. Both players must acknowledge the card before play continues.
-
----
-
-## Game Modifier Cards
-
-One modifier is drawn at the start of each game and applies for its duration. Examples:
-- **Stronger Wizard** — Dark Wizard starts with boosted stats.
-- **Less Inventory** — Maximum inventory reduced below 5.
-- Others may alter card draw rules, battle conditions, or wizard behaviour.
+Drawn when you're hit by the wizard with no armour, or when you betray at the tower. Everyone sees the forfeit; the victim taps *I'll do it*, the others *Seen*, and play continues once everyone has tapped.
 
 ---
 
@@ -165,9 +116,27 @@ One modifier is drawn at the start of each game and applies for its duration. Ex
 
 | Element | Meaning |
 |---|---|
-| Coloured card on island | Card type available (⚔🛡❤🧥🔮) |
-| Faint card outline | Island is empty |
-| 💀 above island | Dark Wizard is currently there |
-| Your token (glowing) | Your current position |
-| Opponent token | Opponent's current position |
-| Ghost token | Your pending destination (before both have chosen) |
+| Card art on an island | Card type available (only the type is shown) |
+| Purple glow + sparks | How strongly the island pulls the wizard |
+| Dashed outline | Island is empty |
+| ✕ over a card | Island is locked |
+| 🧙 figure above an island | The Dark Wizard |
+| Red ring around the tower | Tap to attack the wizard |
+| 👁 dashed circle | Premonition: where he's heading |
+| Glowing token | You |
+| Faded token | Your choice, waiting for the others |
+
+---
+
+## Multiplayer Notes (for developers)
+
+Every client simulates the whole game from the shared seed. Only choices travel over the network:
+- `wi_dest_ready / wi_dest_go`: island choices.
+- `wi_battle_roll_ready / wi_battle_roll_go`: roll gating.
+- `wi_wizard_stat`: the stat lowered on a hit.
+- `wi_cooperate_choice / wi_cooperate_reveal`: tower choices.
+- `wi_coop_combine`: the fighter's attack/defence pick.
+- `wi_inv_sync`: a player's hand after a private choice (dropping a card, discarding, playing a spell), so stats and dice stay identical on every screen.
+- `wi_mercy / wi_mercy_go`: the server relays only the first Mercy for each whisper.
+
+Anything that changes shared state must be decided from state every client updates at the same moment. Never base it on when a message happened to arrive.
