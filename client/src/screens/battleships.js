@@ -510,7 +510,9 @@ export function renderBattleships(root) {
   function renderResult() {
     phase = 'result';
     gameOver = true;
-    haptics.stopAll();
+    // The winner's in-game vibes end here. The loser's keep running until the winner's
+    // control message lands (it tops the time up), so nothing gaps or races the stop.
+    if (iWon) haptics.stopAll();
     const oppName = nameFor(oppRole);
 
     if (iWon) {
@@ -561,6 +563,12 @@ export function renderBattleships(root) {
         });
         socket.send({ type: MSG.BS_VIBE_CTRL, intensity: slider.value / 100, pattern: curPattern });
       });
+
+      onResultPanic = () => {
+        slider.value = 0;
+        if (pctEl) pctEl.textContent = '0%';
+        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0, pattern: curPattern });
+      };
 
       contentEl.querySelector('#bs-end-btn').addEventListener('click', () => {
         socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0, pattern: 'steady' });
@@ -613,8 +621,7 @@ export function renderBattleships(root) {
       const sunk    = shipHp[sid] === 0;
       const allGone = SHIPS.every(s => shipHp[s.id] === 0);
 
-      if (haptics.getForfeitSeconds() > 0) haptics.addForfeitSeconds(15);
-      else { haptics.startForfeitVibe(15); haptics.setWaveVibeMode(true); }
+      addHitVibe();
 
       socket.send({ type: MSG.BS_RESULT, r, c, hit: true, sunk, sunkId: sunk ? sid : null, gameOver: allGone });
 
@@ -688,6 +695,16 @@ export function renderBattleships(root) {
     }
   };
 
+  // 15s per hit on my ships. Start at full intensity rather than whatever level the last
+  // forfeit slider left behind (which could be 0, making the hit silent).
+  function addHitVibe() {
+    if (gameOver) return;
+    if (haptics.getForfeitSeconds() > 0) { haptics.addForfeitSeconds(15); return; }
+    haptics.setForfeitIntensity(1);
+    haptics.setWaveVibeMode(true);
+    haptics.startForfeitVibe(15);
+  }
+
   function applyMissVibe() {
     if (MULT <= 0) return;
     // Ramp both intensity and duration with every consecutive miss, uncapped — it
@@ -726,8 +743,7 @@ export function renderBattleships(root) {
         const sunk = shipHp[sid] === 0;
         if (sunk && !allGone) allGone = SHIPS.every(s => shipHp[s.id] === 0);
         resultCells.push({ r: p.r, c: p.c, hit: true, sunk, sunkId: sunk ? sid : null });
-        if (haptics.getForfeitSeconds() > 0) haptics.addForfeitSeconds(15);
-        else { haptics.startForfeitVibe(15); haptics.setWaveVibeMode(true); }
+        addHitVibe();
       } else {
         if (!hit) myDamage[p.r][p.c] = myDamage[p.r][p.c] || 'miss';
         resultCells.push({ r: p.r, c: p.c, hit: false, sunk: false, sunkId: null });
@@ -825,14 +841,24 @@ export function renderBattleships(root) {
       if (lbl) lbl.textContent = 'Vibe stopped';
       return;
     }
-    if (haptics.getForfeitSeconds() <= 0) haptics.startForfeitVibe(600);
+    // Pattern first so the (re)start uses it. 'pulse' is the Pulse pattern, 'wave' the
+    // player's own chosen pattern, 'steady' flat (pulse used to be treated as wave).
+    haptics.setDrivePattern(['steady', 'pulse', 'wave'].includes(pattern) ? pattern : 'steady');
     haptics.setForfeitIntensity(intensity);
-    haptics.setWaveVibeMode(pattern === 'wave' || pattern === 'pulse');
+    // Winner's control lasts up to 10 min. Leftover hit-vibe seconds used to satisfy the
+    // "already running" check, so control died as soon as those few seconds ran out.
+    const left = haptics.getForfeitSeconds();
+    if (left <= 0) haptics.startForfeitVibe(600);
+    else if (left < 600) haptics.addForfeitSeconds(600 - left);
     const lbl = contentEl.querySelector('#bs-vibe-label');
     if (lbl) lbl.textContent = `${Math.round(intensity * 100)}% intensity · ${pattern}`;
   };
 
   const onBsEnd = () => { haptics.stopAll(); goLobby(); };
+
+  let onResultPanic = null;
+  const onPanic = () => { if (onResultPanic) onResultPanic(); };
+  window.addEventListener('vibe-panic', onPanic);
 
   const onDisconnect = () => {
     if (document.getElementById('bs-reconn-overlay')) return;
@@ -913,6 +939,7 @@ export function renderBattleships(root) {
     if (vibeInterval) { clearInterval(vibeInterval); vibeInterval = null; }
     if (vibeModeBarInstance) { vibeModeBarInstance.destroy(); vibeModeBarInstance = null; }
     document.removeEventListener('keydown', onKey);
+    window.removeEventListener('vibe-panic', onPanic);
     socket.removeEventListener('disconnect',           onDisconnect);
     socket.removeEventListener(MSG.JOINED,            onRejoined);
     socket.removeEventListener(MSG.PEER_RECONNECTED,  onPeerReconnected);

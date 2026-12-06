@@ -426,6 +426,7 @@ export function renderMastermind3(root) {
   function endRound(winnerRole) {
     if (phase !== 'playing') return;
     phase = 'roundend';
+    haptics.testVibe(0); // drop the wrong-guess pressure level from the round that ended
     inputArea.style.opacity = '0.4';
     inputArea.style.pointerEvents = 'none';
     submitBtn.disabled = true;
@@ -584,12 +585,14 @@ export function renderMastermind3(root) {
 
     if (mySeconds > 0) {
       haptics.setWaveVibeMode(true);
+      haptics.setForfeitIntensity(1); // matches the slider's 100% start
       haptics.startForfeitVibe(mySeconds);
       let remaining = mySeconds;
+      const endAt = Date.now() + mySeconds * 1000;
       const ctr = forfeitContent.querySelector('#mm-my-vibe-ctr');
       const bar = forfeitContent.querySelector('#mm-my-vibe-bar');
       forfeitInterval = setInterval(() => {
-        remaining--;
+        remaining = Math.max(0, Math.ceil((endAt - Date.now()) / 1000));
         if (ctr) ctr.textContent = Math.max(0, remaining);
         if (bar) bar.style.width = `${(Math.max(0, remaining) / mySeconds) * 100}%`;
         if (remaining <= 0) {
@@ -601,7 +604,7 @@ export function renderMastermind3(root) {
         } else {
           continueBtn.textContent = `Forfeit running… ${remaining}s`;
         }
-      }, 1000);
+      }, 250);
 
       const slider = forfeitContent.querySelector('#mm-intensity-slider');
       const pctEl = forfeitContent.querySelector('#mm-intensity-pct');
@@ -680,7 +683,7 @@ export function renderMastermind3(root) {
       showTurnNotice(`${nameForRole(role)} used Hint — Slot ${slotIndex + 1} = ${color}`);
     } else if (powerup === 'zap') {
       charges[role] -= pu.cost;
-      haptics.testVibe(0.9);
+      haptics.pulse(0.9, 1500); // a buzz, not a permanent 90% hold
       showTurnNotice(`⚡ Zapped by ${nameForRole(role)}!`);
     } else if (powerup === 'skip') {
       charges[role] -= pu.cost;

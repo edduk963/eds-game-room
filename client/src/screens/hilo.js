@@ -374,11 +374,27 @@ export function renderHilo(root) {
   }
 
   // ── Vibe helpers ─────────────────────────────────────────────────────────────
+  // Bring my device's forfeit channel in line with the shared countdown: top it up to
+  // what's left rather than adding the whole remainder on top (Mirror used to double the
+  // time for anyone already vibing), and give a player who rejoins the targets mid-way
+  // the full remaining time instead of just the latest card's seconds.
+  function syncMyVibe() {
+    if (!vibeTargets.includes(myRole) || !haptics.isConnected() || vibeCountdown <= 0) return;
+    haptics.setForfeitIntensity(vibeIntensity || 0.5);
+    const have = haptics.getForfeitSeconds();
+    if (vibeCountdown > have + 0.05) haptics.addForfeitSeconds(vibeCountdown - have);
+  }
+
+  let vibeLastTickAt = 0;
   function addVibeSeconds(secs) {
     vibeCountdown += secs;
     if (!vibeCountdownTimer) {
+      vibeLastTickAt = performance.now();
       vibeCountdownTimer = setInterval(() => {
-        vibeCountdown = Math.max(0, vibeCountdown - 0.1);
+        // Wall-clock countdown — a background tab fires this ~1×/s, not 10×/s.
+        const t = performance.now();
+        vibeCountdown = Math.max(0, vibeCountdown - (t - vibeLastTickAt) / 1000);
+        vibeLastTickAt = t;
         if (vibeCountdown <= 0) {
           vibeTargets  = [];
           mirrorActive = false;
@@ -390,9 +406,8 @@ export function renderHilo(root) {
       }, 100);
     }
     if (vibeTargets.includes(myRole) && haptics.isConnected()) {
-      haptics.setWaveVibeMode(waveModeEnabled);
-      haptics.setForfeitIntensity(vibeIntensity);
-      haptics.addForfeitSeconds(secs);
+      if (!haptics.isForfeitActive()) haptics.setWaveVibeMode(waveModeEnabled);
+      syncMyVibe();
     }
   }
 
@@ -545,7 +560,7 @@ export function renderHilo(root) {
     spacePauseUntil[presserRole] = Date.now() + 30_000;
     vibeTargets = vibeTargets.filter(r => r !== presserRole);
 
-    if (presserRole === myRole) haptics.stopAll();
+    if (presserRole === myRole) haptics.pauseForfeitVibe();
 
     if (vibeTargets.length === 0) {
       vibeIntensity = 0;
@@ -619,10 +634,7 @@ export function renderHilo(root) {
         mirrorActive = true;
         for (const r of playerRoles) spacePauseUntil[r] = 0;
         vibeTargets = playerRoles.filter(r => r !== currentRole);
-        if (vibeTargets.includes(myRole) && haptics.isConnected()) {
-          haptics.setForfeitIntensity(vibeIntensity || 0.5);
-          haptics.addForfeitSeconds(vibeCountdown);
-        }
+        syncMyVibe();
         showFeedback('🪞 Mirror! All vibers locked in — press space to escape', 'warn');
         break;
       }
@@ -632,11 +644,8 @@ export function renderHilo(root) {
         vibeTargets = vibeTargets.filter(r => r !== fromRole);
         if (!vibeTargets.includes(formerGuesser)) vibeTargets.push(formerGuesser);
         spacePauseUntil[formerGuesser] = 0;
-        if (myRole === fromRole && haptics.isConnected()) haptics.stopAll();
-        if (myRole === formerGuesser && haptics.isConnected()) {
-          haptics.setForfeitIntensity(vibeIntensity || 0.5);
-          haptics.addForfeitSeconds(vibeCountdown);
-        }
+        if (myRole === fromRole && haptics.isConnected()) haptics.pauseForfeitVibe();
+        syncMyVibe();
         showFeedback(`↩ Deflect! ${actorLabel} passed the vibe back!`, 'warn');
         break;
       }
@@ -858,8 +867,8 @@ export function renderHilo(root) {
         if (playerCount > 1) socket.send({ type: MSG.HILO_VIBE_LEVEL, level });
       });
 
+      // Everyone keeps vibing until every sufferer is done — startNextCycle() stops it.
       ov.querySelector('#hilo-forfeit-ready-btn')?.addEventListener('click', () => {
-        haptics.stopAll();
         if (playerCount > 1) socket.send({ type: MSG.HILO_VIBE_STOP });
         vibeStopAcks.add(myRole);
         const btn = document.getElementById('hilo-forfeit-ready-btn');
@@ -929,12 +938,13 @@ export function renderHilo(root) {
     } else if (playerCount === 2) {
       const oppRole2 = myRole === 'host' ? 'guest' : 'host';
       const oppPts = points[oppRole2];
-      if (myPts > oppPts) resultHtml = `<p style="color:var(--accent);font-size:18px;font-weight:700;">You Win!</p>`;
-      else if (myPts < oppPts) resultHtml = `<p style="color:var(--warn);font-size:18px;font-weight:700;">You Lose!</p>`;
+      if (myPts > oppPts) { resultHtml = `<p style="color:var(--accent);font-size:18px;font-weight:700;">You Win!</p>`; haptics.winPattern(); }
+      else if (myPts < oppPts) { resultHtml = `<p style="color:var(--warn);font-size:18px;font-weight:700;">You Lose!</p>`; haptics.losePattern(); }
       else resultHtml = `<p style="font-size:18px;font-weight:700;">It's a Draw!</p>`;
     } else {
       const places = ['🥇 1st', '🥈 2nd', '🥉 3rd'];
       resultHtml = `<p style="font-size:18px;font-weight:700;">${places[myRank] || `${myRank + 1}th`} place!</p>`;
+      if (myRank === 0) haptics.winPattern(); else haptics.losePattern();
     }
 
     document.getElementById('hilo-scorebar').innerHTML = '';
@@ -1013,7 +1023,7 @@ export function renderHilo(root) {
     const level  = ev.detail.level;
     if (slider) slider.value = Math.round(level * 100);
     if (pct) pct.textContent = `${Math.round(level * 100)}%`;
-    if (haptics.isConnected()) haptics.testVibe(level);
+    if (phase === 'forfeit' && forfeitType === 'vibe' && haptics.isConnected()) haptics.testVibe(level);
   };
 
   function applyWaveMode(enabled) {
@@ -1027,7 +1037,6 @@ export function renderHilo(root) {
 
   const onHiloVibeStop = (ev) => {
     if (phase !== 'forfeit') return;
-    haptics.stopAll();
     vibeStopAcks.add(ev.detail.role);
     updateForfeitReadyStatus();
     checkVibeStopReady();

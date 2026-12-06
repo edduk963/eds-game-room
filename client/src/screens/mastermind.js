@@ -364,6 +364,8 @@ export function renderMastermind(root) {
     if (!positions.every(p => p === 'place')) {
       const myWrong = guessHistory.filter(g => g.by === 'mine' && !g.feedback.every(p => p === 'place')).reduce((s, g) => s + g.feedback.filter(p => p !== 'place').length, 0);
       haptics.testVibe(Math.min(1, myWrong / (roundConfig.guesses * roundConfig.slots)));
+      // Hard mode: a burst that grows each round, on the player who guessed wrong.
+      if (gameMode !== 'easy') haptics.addVibeSeconds((roundIndex + 1) * 0.5);
     }
 
     renderBoard();
@@ -455,6 +457,7 @@ export function renderMastermind(root) {
   function endRound(winner) {
     if (phase !== 'playing') return;
     roundWinner = winner;
+    haptics.testVibe(0); // the wrong-guess "pressure" level belongs to the round that ended
     inputArea.style.opacity = '0.4';
     inputArea.style.pointerEvents = 'none';
     submitBtn.disabled = true;
@@ -644,7 +647,11 @@ export function renderMastermind(root) {
       if (toggleBtn) toggleBtn.textContent = vibeRunning ? 'Stop' : 'Start';
       const now = Date.now();
       if (vibeRunning) {
-        if (myVibeSeconds > 0) haptics.startForfeitVibe(myRemaining);
+        if (myVibeSeconds > 0) {
+          haptics.setWaveVibeMode(true); // pausing clears the pattern — re-arm it
+          haptics.setForfeitIntensity(slider ? slider.value / 100 : 1);
+          haptics.startForfeitVibe(myRemaining);
+        }
         runStartTime = now;
       } else {
         if (runStartTime != null) {
@@ -901,12 +908,8 @@ export function renderMastermind(root) {
     guessHistory.push({ guess, feedback: positions, by: 'theirs' });
     oppCharges += chargesFromGuess(positions);
 
-    if (!positions.every(p => p === 'place')) {
-      const oppWrong = guessHistory.filter(g => g.by === 'theirs' && !g.feedback.every(p => p === 'place')).reduce((s, g) => s + g.feedback.filter(p => p !== 'place').length, 0);
-      const intensity = Math.min(1, oppWrong / (roundConfig.guesses * roundConfig.slots));
-      if (gameMode === 'easy') haptics.testVibe(intensity);
-      else haptics.addVibeSeconds((roundIndex + 1) * 0.5);
-    }
+    // "Wrong guesses vibrate you": the opponent's own client vibrates them (submitGuess).
+    // This used to vibrate ME for their mistakes — overwriting my own gauge level.
 
     renderBoard();
     renderVibeGauge();
@@ -936,7 +939,8 @@ export function renderMastermind(root) {
       showTurnNotice(`Opponent used Hint — Slot ${slotIndex + 1} = ${color}`);
     } else if (powerup === 'zap') {
       oppCharges -= pu.cost;
-      haptics.testVibe(0.9);
+      // A buzz, not a permanent 90% hold (testVibe never turned it back down).
+      haptics.pulse(0.9, 1500);
       showTurnNotice('⚡ Zapped by opponent!');
     } else if (powerup === 'skip') {
       oppCharges -= pu.cost;
@@ -1019,6 +1023,7 @@ export function renderMastermind(root) {
 
   function onPeerLeft() {
     clearInterval(forfeitInterval);
+    haptics.stopAll();
     root.innerHTML = `
       <div class="card">
         <h2>Opponent left</h2>

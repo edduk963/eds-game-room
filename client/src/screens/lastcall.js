@@ -74,6 +74,7 @@ export function renderLastCall(root) {
   let lastRunLevel    = 0.5;
   let runPattern      = false;
   let runPhase        = 0;
+  let runLastStepAt   = 0;
   let runActive       = new Set();
   let runLoop         = null;
   let runTickCount    = 0;
@@ -418,6 +419,7 @@ export function renderLastCall(root) {
     patternArmed[runnerRole] = false;
     runPhase = 0;
     runTickCount = 0;
+    runLastStepAt = performance.now();
     hijackController = null;
     hijackUntil = 0;
     runActive = new Set(playerRoles.filter(r => !finished[r] && bank[r] > 0));
@@ -444,6 +446,11 @@ export function renderLastCall(root) {
 
   function runStep() {
     runPhase++;
+    // Drain by real elapsed time, not "0.1s per tick": timers in a background tab / on a
+    // locked phone fire ~1×/s, which made a 30s bank vibe for 5 minutes.
+    const nowT = performance.now();
+    const dt = Math.min(5, Math.max(0, (nowT - runLastStepAt) / 1000));
+    runLastStepAt = nowT;
     // Hijack window expiry (deterministic via shared timestamp)
     if (hijackController && Date.now() >= hijackUntil) {
       hijackController = null;
@@ -452,7 +459,7 @@ export function renderLastCall(root) {
     // Decrement every active bank locally (runner broadcasts authoritative ticks)
     for (const r of playerRoles) {
       if (!runActive.has(r)) continue;
-      bank[r] = Math.max(0, bank[r] - 0.1);
+      bank[r] = Math.max(0, bank[r] - dt);
       if (bank[r] <= 0) {
         runActive.delete(r);
         if (r === myRole) haptics.testVibe(0);
@@ -770,6 +777,7 @@ export function renderLastCall(root) {
     let headline, body = '';
     if (cause === 'time' && iLost) {
       headline = `<p style="color:var(--warn);font-size:20px;font-weight:800;">⏱ Time! You didn't finish — forfeit</p>`;
+      haptics.setForfeitIntensity(1);
       haptics.startForfeitVibe(forfeitSecs);
       body = `<p style="text-align:center;color:var(--muted);">Forfeit vibe: ${forfeitSecs}s</p>
         <button class="ghost" id="lc-stop-forfeit" style="display:block;margin:8px auto 0;">Stop vibe</button>`;
@@ -854,6 +862,16 @@ export function renderLastCall(root) {
     root.querySelector('#lc-peer-home').addEventListener('click', () => { location.hash = '#/'; });
   };
 
+  // Hard stop (local or from another player): the runner ends the run for everyone, so
+  // the 100ms run loop can't keep re-driving devices once the stop gate reopens.
+  const onPanic = () => {
+    if (phase === 'running' && isRunner()) {
+      if (!is1P) socket.send({ type: MSG.LC_RUN_STOP, banks: snapshotBanks() });
+      endRun();
+    }
+  };
+  window.addEventListener('vibe-panic', onPanic);
+
   if (!is1P) {
     socket.addEventListener(MSG.LC_GUESS, onGuess);
     socket.addEventListener(MSG.LC_RESOLVE, onResolve);
@@ -902,6 +920,7 @@ export function renderLastCall(root) {
     if (runLoop) { clearInterval(runLoop); runLoop = null; }
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
     clearTimeout(feedbackTimer);
+    window.removeEventListener('vibe-panic', onPanic);
     vibeModeBarInstance.destroy();
     if (!is1P) {
       socket.removeEventListener(MSG.LC_GUESS, onGuess);

@@ -218,7 +218,9 @@ export function renderConquest(root) {
     if (claim === 'dungeonGate' && targetRole === myRole && !shielded) {
       haptics.setWaveVibeMode(true);
       haptics.setForfeitIntensity(1.0);
-      haptics.startForfeitVibe(durationSec);
+      // Stack onto a gate that's still running instead of resetting its timer.
+      if (haptics.isForfeitActive()) haptics.addForfeitSeconds(durationSec);
+      else haptics.startForfeitVibe(durationSec);
     }
     if (claim === 'ironThrone' && targetRole === myRole) {
       haptics.startForfeitVibe(newDurationSec);
@@ -818,8 +820,8 @@ export function renderConquest(root) {
     };
 
     if (detail.ridgepath?.oweRoles?.includes(myRole)) {
+      haptics.setForfeitIntensity(0.5); // before starting, so the first command isn't stale
       haptics.startForfeitVibe(600);
-      haptics.setForfeitIntensity(0.5);
     }
     if (detail.reckoning?.oweRoles?.includes(myRole)) {
       haptics.triggerReckoning(180);

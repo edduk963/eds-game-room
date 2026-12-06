@@ -386,11 +386,15 @@ export function renderMemory(root) {
   // Driver-side countdown of total time fired so far — every charge fired while already
   // live for this role stacks onto the same running counter instead of restarting it.
   // Stops itself (and the target) automatically once it runs out, same as pressing Stop.
+  let firingLastTickAt = 0;
   function addFiringSeconds(duration) {
     firingSecondsLeft += duration;
     if (!firingCountdownTimer) {
+      firingLastTickAt = performance.now();
       firingCountdownTimer = setInterval(() => {
-        firingSecondsLeft = Math.max(0, firingSecondsLeft - 0.1);
+        const t = performance.now();
+        firingSecondsLeft = Math.max(0, firingSecondsLeft - (t - firingLastTickAt) / 1000);
+        firingLastTickAt = t;
         if (firingSecondsLeft <= 0) { stopTrigger(); return; }
         renderTriggerPanel();
       }, 100);
@@ -423,9 +427,13 @@ export function renderMemory(root) {
   function addMyVibeSeconds(duration, intensity, pattern) {
     if (!activeVibe) {
       activeVibe = { secondsLeft: 0, intensity, pattern };
+      let lastTickAt = performance.now();
       vibeCountdownTimer = setInterval(() => {
         if (!activeVibe) return;
-        activeVibe.secondsLeft = Math.max(0, activeVibe.secondsLeft - 0.1);
+        // Wall-clock countdown (background tabs fire this ~1×/s, not 10×/s).
+        const t = performance.now();
+        activeVibe.secondsLeft = Math.max(0, activeVibe.secondsLeft - (t - lastTickAt) / 1000);
+        lastTickAt = t;
         if (activeVibe.secondsLeft <= 0) { stopMyVibe(); return; }
         renderActiveVibe();
       }, 100);
@@ -435,7 +443,7 @@ export function renderMemory(root) {
     activeVibe.pattern = pattern;
     if (haptics.isConnected()) {
       haptics.setForfeitIntensity(intensity);
-      haptics.setWaveVibeMode(pattern === 'wave');
+      haptics.setDrivePattern(['steady', 'pulse', 'wave'].includes(pattern) ? pattern : 'steady');
       haptics.addForfeitSeconds(duration);
     }
     renderActiveVibe();
@@ -447,7 +455,7 @@ export function renderMemory(root) {
     activeVibe.pattern = pattern;
     if (haptics.isConnected()) {
       haptics.setForfeitIntensity(intensity);
-      haptics.setWaveVibeMode(pattern === 'wave');
+      haptics.setDrivePattern(['steady', 'pulse', 'wave'].includes(pattern) ? pattern : 'steady');
     }
     renderActiveVibe();
   }
@@ -587,6 +595,14 @@ export function renderMemory(root) {
     socket.addEventListener(MSG.PEER_RECONNECTED, onPeerReconnected);
   }
 
+  // Hard stop: end my own vibe and any vibe I'm driving, and tell the others so their
+  // panels and side lists don't keep showing a vibe that's no longer running.
+  function onPanic() {
+    if (activeVibe) stopMyVibe();
+    if (firingTrigger) stopTrigger();
+  }
+  window.addEventListener('vibe-panic', onPanic);
+
   window.addEventListener('hashchange', function onHashChange() {
     window.removeEventListener('hashchange', onHashChange);
     if (vibeModeBarInstance) { vibeModeBarInstance.destroy(); vibeModeBarInstance = null; }
@@ -595,6 +611,10 @@ export function renderMemory(root) {
     if (resolveTimer) clearTimeout(resolveTimer);
     // Don't leave the target vibrating forever just because the driver navigated away.
     if (firingTrigger && !noSocket) socket.send({ type: MSG.MEM_VIBE_STOP, targetRole: firingTrigger.role });
+    // …and don't leave MY device running either — nothing on the next screen owns it.
+    if (activeVibe && !noSocket) socket.send({ type: MSG.MEM_VIBE_PAUSE, role: myRole });
+    window.removeEventListener('vibe-panic', onPanic);
+    haptics.stopAll();
     if (!noSocket) {
       socket.removeEventListener(MSG.MEM_FLIP, onMemFlip);
       socket.removeEventListener(MSG.MEM_VIBE_TRIGGER, onMemVibeTrigger);

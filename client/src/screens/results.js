@@ -126,6 +126,7 @@ export function renderResults(root) {
         if ((iAmLoser || isTie) && myRemaining > 0) {
           myRunStartTime = now;
           haptics.setWaveVibeMode(true);
+          haptics.setForfeitIntensity(slider.value / 100); // match the slider, not a stale level
           haptics.startForfeitVibe(myRemaining);
         }
         if (oppTotalDuration > 0) oppRunStartTime = now;

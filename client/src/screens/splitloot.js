@@ -490,6 +490,16 @@ export function renderSplitLoot(root) {
     blindOverlay.style.display = isBlind ? 'flex' : 'none';
   }
 
+  // The in-game Remote card holds my device at whatever level the controller last sent
+  // (testVibe), so when the effect runs out the device has to be stopped explicitly —
+  // otherwise it stayed on at that level for the rest of the game.
+  let wasRemoteTarget = false;
+  function syncRemoteTarget() {
+    const isTarget = !!(gs.effects.remoteActive && gs.effects.remoteTarget === myKey);
+    if (wasRemoteTarget && !isTarget && gs.phase !== 'ended') haptics.testVibe(0);
+    wasRemoteTarget = isTarget;
+  }
+
   function handleHaptic() {
     const h = gs.effects.pendingHaptic;
     if (!h) return;
@@ -501,6 +511,7 @@ export function renderSplitLoot(root) {
     updateHud();
     updateEventLog();
     checkOverlays();
+    syncRemoteTarget();
     handleHaptic();
     if (gs.phase === 'ended') showEndScreen();
   }
@@ -550,10 +561,13 @@ export function renderSplitLoot(root) {
     fullRender();
   };
 
+  let endControlLoser = null; // set on the end screen when a Control forfeit is redeemed
   const onStlRemoteIntensity = (ev) => {
-    if (gs.effects.remoteActive && gs.effects.remoteTarget === myKey) {
-      haptics.testVibe(ev.detail.intensity / 100);
-    }
+    const inGame = gs.effects.remoteActive && gs.effects.remoteTarget === myKey;
+    // End-of-game Control forfeit: the in-game remote effect is long gone by then, so this
+    // used to be ignored and the loser never felt the winner's control at all.
+    const endCtrl = gs.phase === 'ended' && endControlLoser === myKey;
+    if (inGame || endCtrl) haptics.testVibe(Math.max(0, Math.min(100, ev.detail.intensity)) / 100);
   };
 
   const onPeerLeft = () => {
@@ -568,7 +582,15 @@ export function renderSplitLoot(root) {
   socket.addEventListener(MSG.PEER_LEFT, onPeerLeft);
 
   // ── Cleanup ───────────────────────────────────────────────────────────
+  let stopEndControl = null;
+  const onPanic = () => { if (stopEndControl) stopEndControl(); };
+  window.addEventListener('vibe-panic', onPanic);
+  window.addEventListener('hashchange', () => window.removeEventListener('vibe-panic', onPanic), { once: true });
+
   const cleanup = () => {
+    if (stopEndControl) stopEndControl();
+    endControlLoser = null;
+    wasRemoteTarget = false;
     socket.removeEventListener(MSG.STL_ACTION, onStlAction);
     socket.removeEventListener(MSG.STL_REMOTE_INTENSITY, onStlRemoteIntensity);
     socket.removeEventListener(MSG.PEER_LEFT, onPeerLeft);
@@ -625,8 +647,15 @@ export function renderSplitLoot(root) {
           </label>`).join('')
       : '<div style="color:#444;font-size:13px;">No forfeits</div>';
 
-    const hasControl = forfeits.some(f => f.card === 'control');
-    const controlPanel = hasControl ? `
+    const controlForfeit = forfeits.find(f => f.card === 'control');
+    endControlLoser = controlForfeit ? controlForfeit.loser : null;
+    // Only the player redeeming Control drives it; the other side just sees a notice.
+    const hasControl = !!controlForfeit && controlForfeit.winner === myKey;
+    const iAmControlled = !!controlForfeit && controlForfeit.loser === myKey;
+    const controlPanel = iAmControlled ? `
+      <div style="margin-top:8px;background:#111;border:1px solid #4affce33;border-radius:6px;padding:12px;">
+        <div style="color:#4affce;font-size:12px;">CONTROL FORFEIT — ${escHtml(gs.playerNames[controlForfeit.winner])} controls your vibe for 60 seconds</div>
+      </div>` : hasControl ? `
       <div style="margin-top:8px;background:#111;border:1px solid #4affce33;border-radius:6px;padding:12px;">
         <div style="color:#4affce;font-size:12px;margin-bottom:6px;">CONTROL FORFEIT — 60 seconds</div>
         <input type="range" id="stl-end-remote" min="0" max="100" value="0" style="width:100%;">
@@ -677,24 +706,33 @@ export function renderSplitLoot(root) {
       const controlTimer  = endScreen.querySelector('#stl-control-timer');
       const controlStart  = endScreen.querySelector('#stl-control-start');
 
+      let controlEndAt = 0;
+      const controlLive = () => controlEndAt > 0 && Date.now() < controlEndAt;
       controlSlider.addEventListener('input', () => {
+        if (!controlLive()) return; // nothing goes out before Start or after the 60s
         socket.send({ type: MSG.STL_REMOTE_INTENSITY, intensity: parseInt(controlSlider.value, 10) });
       });
 
+      const endControl = () => {
+        clearInterval(controlInterval); controlInterval = null;
+        if (controlEndAt > 0) socket.send({ type: MSG.STL_REMOTE_INTENSITY, intensity: 0 });
+        controlEndAt = 0;
+        controlSlider.value = 0;
+        controlTimer.textContent = 'Done';
+        stopEndControl = null;
+      };
+      stopEndControl = endControl;
+
       controlStart.addEventListener('click', () => {
-        let remaining = 60;
+        controlEndAt = Date.now() + 60_000;
         controlStart.disabled = true;
-        controlTimer.textContent = `${remaining}s remaining`;
+        controlTimer.textContent = '60s remaining';
+        if (controlSlider.value !== '0') socket.send({ type: MSG.STL_REMOTE_INTENSITY, intensity: parseInt(controlSlider.value, 10) });
         controlInterval = setInterval(() => {
-          remaining--;
+          const remaining = Math.max(0, Math.ceil((controlEndAt - Date.now()) / 1000));
           controlTimer.textContent = `${remaining}s remaining`;
-          if (remaining <= 0) {
-            clearInterval(controlInterval);
-            socket.send({ type: MSG.STL_REMOTE_INTENSITY, intensity: 0 });
-            controlSlider.value = 0;
-            controlTimer.textContent = 'Done';
-          }
-        }, 1000);
+          if (remaining <= 0) endControl();
+        }, 250);
       });
     }
 

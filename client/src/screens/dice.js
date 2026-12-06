@@ -170,7 +170,12 @@ export function renderDice(root) {
       resultLine.textContent = `${losers.length === 1 ? 'Loser' : 'Losers'}: ${parts.join(', ')}`;
     }
 
-    if (myForfeitSecs > 0) haptics.startForfeitVibe(myForfeitSecs);
+    if (myForfeitSecs > 0) {
+      // Start at what the slider shows, not whatever level a previous game left behind.
+      const sl = root.querySelector('#dice-intensity-slider');
+      haptics.setForfeitIntensity(sl ? sl.value / 100 : 1);
+      haptics.startForfeitVibe(myForfeitSecs);
+    }
 
     startForfeitCountdown(maxSecs);
   }
@@ -187,20 +192,18 @@ export function renderDice(root) {
     if (num) num.textContent = remaining;
     if (bar) bar.style.width = '100%';
 
-    if (slider) {
-      slider.addEventListener('input', () => {
-        const level = slider.value / 100;
-        if (pct) pct.textContent = `${slider.value}%`;
-        haptics.setForfeitIntensity(level);
-        socket.send({ type: MSG.DICE_INTENSITY, level });
-      });
-    }
-
     if (totalSecs <= 0) { showNextBtn(); return; }
 
+    // Wall-clock countdown that stands still during an edge pause (a 1s "remaining--"
+    // tick drifts badly in a background tab, out of step with the device's own timer).
+    let lastT = performance.now();
+    let left = totalSecs;
     countdownInterval = setInterval(() => {
+      const t = performance.now();
+      if (!edgePaused) left -= (t - lastT) / 1000;
+      lastT = t;
       if (edgePaused) return;
-      remaining--;
+      remaining = Math.ceil(left);
       if (num) num.textContent = Math.max(0, remaining);
       if (bar && totalSecs > 0) bar.style.width = `${(Math.max(0, remaining) / totalSecs) * 100}%`;
       if (remaining <= 0) {
@@ -208,7 +211,19 @@ export function renderDice(root) {
         countdownInterval = null;
         showNextBtn();
       }
-    }, 1000);
+    }, 250);
+  }
+
+  // Attached once — it used to be re-added every round, stacking duplicate listeners.
+  {
+    const slider = root.querySelector('#dice-intensity-slider');
+    const pct = root.querySelector('#dice-intensity-pct');
+    slider.addEventListener('input', () => {
+      const level = slider.value / 100;
+      pct.textContent = `${slider.value}%`;
+      haptics.setForfeitIntensity(level);
+      socket.send({ type: MSG.DICE_INTENSITY, level });
+    });
   }
 
   function showNextBtn() {
@@ -286,6 +301,8 @@ export function renderDice(root) {
   };
 
   const onPeerLeft = () => {
+    clearInterval(countdownInterval); countdownInterval = null;
+    haptics.stopAll();
     root.innerHTML = `
       <div class="card">
         <h2>A player left</h2>

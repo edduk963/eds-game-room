@@ -97,6 +97,22 @@ function stopAllDevices() {
   _settleTimer = setTimeout(() => { if (_lastRequested === 0) sendLevel(0); }, 400);
 }
 
+// A channel just ended (or a pulse/pattern finished): hand the device back to whatever
+// channel is still running instead of stopping it outright. The vibe and shoot channels
+// only send their level once when they start, so a blanket stop here used to cut them
+// off early whenever a forfeit vibe or a pulse ended while they were still running.
+function settle() {
+  if (vibeTickInterval && secsLeft(vibeEndAt) > 0) return void vibe(1.0);
+  if (shootVibeInterval && secsLeft(shootEndAt) > 0) return void vibe(shootVibeIntensity);
+  if (forfeitTickInterval && secsLeft(forfeitEndAt) > 0) {
+    return void vibe(forfeitTickLevel());
+  }
+  if (continuousInterval) return void vibe(_waveVibeMode ? waveIntensity(continuousLevel) : continuousLevel);
+  // A held testVibe() level (ambient "pressure" vibes, live sliders) is still wanted.
+  if (_testLevel > 0) return void vibe(_testLevel);
+  stopAllDevices();
+}
+
 export async function connect(mode = 'bluetooth') {
   if (client) {
     try { await client.disconnect(); } catch {}
@@ -156,8 +172,9 @@ export async function pulse(intensity, durationMs) {
   missSpikeUntil = performance.now() + durationMs;
   await vibe(intensity);
   stopTimer = setTimeout(() => {
+    stopTimer = null;
     missSpikeUntil = 0;
-    if (vibeSeconds <= 0 && forfeitSeconds <= 0 && shootVibeSeconds <= 0) stopAllDevices();
+    settle();
   }, durationMs);
 }
 
@@ -172,7 +189,7 @@ export function addVibeSeconds(n) {
       if (vibeSeconds <= 0) {
         clearInterval(vibeTickInterval);
         vibeTickInterval = null;
-        stopAllDevices();
+        settle();
       }
     }, 100);
   }
@@ -185,7 +202,7 @@ export async function winPattern() {
   for (const [i, t, d] of [[0.4, 0, 200], [0.7, 350, 200], [1.0, 700, 300]]) {
     patternTimeout(async () => {
       await vibe(i);
-      patternTimeout(() => stopAllDevices(), d);
+      patternTimeout(() => settle(), d);
     }, t);
   }
 }
@@ -193,7 +210,7 @@ export async function winPattern() {
 export async function losePattern() {
   if (devices.length === 0 || blocked()) return;
   patternTimeout(() => vibe(0.3), 600);
-  patternTimeout(() => stopAllDevices(), 1200);
+  patternTimeout(() => settle(), 1200);
   await vibe(0.6);
 }
 
@@ -270,15 +287,22 @@ export function startForfeitVibe(seconds) {
     if (forfeitSeconds <= 0) {
       clearInterval(forfeitTickInterval);
       forfeitTickInterval = null;
-      stopAllDevices();
+      settle();
     } else if (performance.now() < missSpikeUntil) {
       // an explicit pulse() is mid-flight — don't stomp it
-    } else if (_waveVibeMode) {
-      vibe(waveIntensity(forfeitIntensity));
     } else {
-      vibe(forfeitIntensity);
+      vibe(forfeitTickLevel());
     }
   }, 100);
+}
+
+// What a forfeit tick sends. When a continuous vibe (e.g. a winner's live control) runs at
+// the same time, the device gets whichever is stronger — before, the 100ms forfeit tick
+// and the 500ms continuous tick took turns overwriting each other, so a live slider
+// barely registered.
+function forfeitTickLevel() {
+  const f = _waveVibeMode ? waveIntensity(forfeitIntensity) : forfeitIntensity;
+  return continuousInterval ? Math.max(f, continuousLevel) : f;
 }
 
 let _intensityRaf = 0;
@@ -289,16 +313,17 @@ export function setForfeitIntensity(level) {
   _pendingIntensity = forfeitIntensity;
   if (_pendingIntensity === 0) {
     if (_intensityRaf) { cancelAnimationFrame(_intensityRaf); _intensityRaf = 0; }
-    stopAllDevices();
+    // Only silence the device if the forfeit channel is what's driving it — dragging a
+    // forfeit slider to 0 shouldn't kill an unrelated vibe/shoot/continuous channel.
+    if (forfeitTickInterval) stopAllDevices();
     return;
   }
   if (_intensityRaf) return;
   _intensityRaf = requestAnimationFrame(() => {
     _intensityRaf = 0;
     if (devices.length === 0 || !forfeitTickInterval || _pendingIntensity === 0) return;
-    vibe(_pendingIntensity).then(() => {
-      if (_pendingIntensity === 0) stopAllDevices();
-    });
+    if (performance.now() < missSpikeUntil) return;
+    vibe(_waveVibeMode ? waveIntensity(_pendingIntensity) : _pendingIntensity);
   });
 }
 
@@ -313,13 +338,11 @@ export function addForfeitSeconds(n) {
       if (forfeitSeconds <= 0) {
         clearInterval(forfeitTickInterval);
         forfeitTickInterval = null;
-        stopAllDevices();
+        settle();
       } else if (performance.now() < missSpikeUntil) {
         // an explicit pulse() is mid-flight — don't stomp it
-      } else if (_waveVibeMode) {
-        vibe(waveIntensity(forfeitIntensity));
       } else {
-        vibe(forfeitIntensity);
+        vibe(forfeitTickLevel());
       }
     }, 100);
   }
@@ -332,7 +355,8 @@ export function pauseForfeitVibe() {
   if (forfeitTickInterval) { clearInterval(forfeitTickInterval); forfeitTickInterval = null; }
   forfeitSeconds = 0; forfeitEndAt = 0;
   _waveVibeMode = false;
-  stopAllDevices();
+  _drivePattern = null; // so the next setDrivePattern() with the same choice re-arms it
+  settle();
 }
 
 let shootVibeSeconds = 0;
@@ -351,7 +375,7 @@ export function addShootVibe(intensity, seconds) {
       shootVibeSeconds = secsLeft(shootEndAt);
       if (shootVibeSeconds <= 0) {
         clearInterval(shootVibeInterval); shootVibeInterval = null;
-        stopAllDevices();
+        settle();
       }
     }, 100);
   } else {
@@ -368,7 +392,7 @@ export function testVibe(level) {
   _testLevel = Math.max(0, Math.min(1, level));
   if (_testLevel === 0) {
     if (_testRaf) { cancelAnimationFrame(_testRaf); _testRaf = 0; }
-    stopAllDevices();
+    settle(); // drop only the held level — leave any timed channel that's still running
     return;
   }
   if (_testRaf) return;
@@ -404,6 +428,7 @@ export function stopTestPreview() {
   if (_testPreviewInterval) { clearInterval(_testPreviewInterval); _testPreviewInterval = null; }
   _testPreviewBase = 0;
   _waveVibeMode = false;
+  _drivePattern = null;
   stopAllDevices();
 }
 
@@ -433,7 +458,7 @@ export function setBtdVibe(intensity) {
   if (devices.length === 0) return;
   const level = Math.max(0, Math.min(1, intensity));
   if (level === 0) {
-    stopAllDevices();
+    settle();
   } else {
     vibe(level);
   }
@@ -455,36 +480,47 @@ export function startContinuousVibe(intensity) {
     vibe(_waveVibeMode ? waveIntensity(continuousLevel) : continuousLevel);
     continuousInterval = setInterval(() => {
       if (performance.now() < missSpikeUntil) return;
+      if (forfeitTickInterval) return; // the forfeit tick already sends max(forfeit, this)
       vibe(_waveVibeMode ? waveIntensity(continuousLevel) : continuousLevel);
     }, 500);
+  } else if (!forfeitTickInterval && performance.now() >= missSpikeUntil) {
+    // Apply a new level now rather than up to 500ms later.
+    vibe(_waveVibeMode ? waveIntensity(continuousLevel) : continuousLevel);
   }
 }
 
 export function stopContinuousVibe() {
   if (continuousInterval) { clearInterval(continuousInterval); continuousInterval = null; }
   continuousLevel = 0;
-  if (vibeSeconds <= 0 && forfeitSeconds <= 0 && shootVibeSeconds <= 0) stopAllDevices();
+  settle();
 }
 
 // Escalating ramp toward a forced climax cue, then a flat lower-intensity cooldown —
 // Conquest's "The Reckoning" end-of-match effect.
 let _reckoningRamp = null;
 let _reckoningTail = null;
+// The ramp holds the device (like a pulse) so forfeit/continuous ticks running alongside
+// it can't flatten it, and it no longer switches off the player's chosen pattern for the
+// other channels. The cooldown only starts if it would outlast a forfeit already owed —
+// it used to replace e.g. a 600s forfeit with its own 180s one.
 export function triggerReckoning(postCumSeconds = 180) {
   if (blocked()) return;
   let lvl = 0.5;
-  setWaveVibeMode(false);
+  missSpikeUntil = performance.now() + 1600;
   addShootVibe(lvl, 6);
   clearInterval(_reckoningRamp); clearTimeout(_reckoningTail);
   _reckoningRamp = setInterval(() => {
     lvl = Math.min(1, lvl + 0.1);
+    missSpikeUntil = performance.now() + (lvl >= 1 ? 1600 : 1100);
     addShootVibe(lvl, 1);
     if (lvl >= 1) {
       clearInterval(_reckoningRamp); _reckoningRamp = null;
       _reckoningTail = setTimeout(() => {
         _reckoningTail = null;
-        startForfeitVibe(postCumSeconds);
+        missSpikeUntil = 0;
+        if (getForfeitSeconds() >= postCumSeconds) { settle(); return; }
         setForfeitIntensity(0.3);
+        startForfeitVibe(postCumSeconds);
       }, 1500);
     }
   }, 1000);

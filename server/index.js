@@ -1005,8 +1005,10 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'so_forfeit_intensity' && Number.isFinite(msg.intensity)) {
       const clamped = Math.max(0, Math.min(1, msg.intensity));
-      const oppWs = role === 'host' ? s.guestWs : s.hostWs;
-      if (oppWs) oppWs.send(JSON.stringify({ type: 'so_forfeit_intensity', intensity: clamped }));
+      // Sessions keep sockets on s.host/s.guest.socket — the old s.hostWs/s.guestWs never
+      // existed, so the forfeit intensity slider never reached the other player.
+      const oppWs = s[role === 'host' ? 'guest' : 'host']?.socket;
+      if (oppWs?.readyState === 1) oppWs.send(JSON.stringify({ type: 'so_forfeit_intensity', intensity: clamped }));
       return;
     }
 

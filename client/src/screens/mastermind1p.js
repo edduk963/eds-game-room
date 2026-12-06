@@ -309,6 +309,7 @@ export function renderMastermind1P(root) {
 
   function endRound(solved) {
     phase = 'round-end';
+    haptics.testVibe(0); // drop the wrong-guess pressure level before the forfeit
     inputArea.style.opacity = '0.4';
     inputArea.style.pointerEvents = 'none';
     submitBtn.disabled = true;
@@ -390,6 +391,9 @@ export function renderMastermind1P(root) {
       if (toggleBtn) toggleBtn.textContent = vibeRunning ? 'Stop' : 'Start';
       const now = Date.now();
       if (vibeRunning) {
+        // Re-arm the pattern each start — pausing clears it — and start at the slider's level.
+        haptics.setWaveVibeMode(true);
+        haptics.setForfeitIntensity(slider ? slider.value / 100 : 1);
         haptics.startForfeitVibe(remaining);
         runStartTime = now;
       } else {

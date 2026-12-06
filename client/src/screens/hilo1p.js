@@ -45,16 +45,22 @@ export function renderHilo1P(root) {
   let pauseInterval = null;
 
   // ── Vibe helpers ──────────────────────────────────────────────────────────────
+  let vibeLastTickAt = 0;
   function addVibeSeconds(secs) {
     vibeCountdown += secs;
-    if (haptics.isConnected()) {
-      if (!vibeTimer) haptics.setWaveVibeMode(true);
+    // While a spacebar pause is running the device stays off — the resume at the end of
+    // the pause picks up whatever is left. (A wrong answer used to restart it mid-pause.)
+    if (haptics.isConnected() && Date.now() >= pauseUntil) {
+      if (!haptics.isForfeitActive()) haptics.setWaveVibeMode(true);
       haptics.setForfeitIntensity(vibeIntensity);
       haptics.addForfeitSeconds(secs);
     }
     if (!vibeTimer) {
+      vibeLastTickAt = performance.now();
       vibeTimer = setInterval(() => {
-        vibeCountdown = Math.max(0, vibeCountdown - 0.1);
+        const t = performance.now();
+        vibeCountdown = Math.max(0, vibeCountdown - (t - vibeLastTickAt) / 1000);
+        vibeLastTickAt = t;
         if (vibeCountdown <= 0) {
           clearInterval(vibeTimer);
           vibeTimer = null;
@@ -113,7 +119,7 @@ export function renderHilo1P(root) {
 
     lives = Math.max(0, lives - 1);
     pauseUntil = Date.now() + 30_000;
-    haptics.stopAll();
+    haptics.pauseForfeitVibe();
     showFeedback('Vibe paused — 30s', 'accent');
     renderState();
 

@@ -47,6 +47,7 @@ export function renderBeatDealer(root) {
   const vibeRunning = {};        // role → bool (claim countdown active)
   const vibeClaimIntervals = {}; // role → interval handle
   const claimIntensity = {};     // role → claimer's slider (0..1)
+  const claimEndAt = {};         // role → wall-clock end of the running claim
   ROLES.forEach(r => {
     chosen[r] = null; prior[r] = new Set(); scores[r] = 0; nextReady[r] = false;
     forfeits[r] = []; vibeTotal[r] = 0; vibeRunning[r] = false;
@@ -202,17 +203,18 @@ export function renderBeatDealer(root) {
       clearInterval(vibeOffInterval);
       vibeOffInterval = null;
       vibeOffSeconds = 20;
+      const graceEnd = Date.now() + 20000;
       applyVibe(0);
       vibeOffInterval = setInterval(() => {
-        vibeOffSeconds = Math.max(0, vibeOffSeconds - 1);
+        vibeOffSeconds = Math.max(0, Math.ceil((graceEnd - Date.now()) / 1000));
         const el = root.querySelector('#btd-vibe-off-display');
         if (el) el.textContent = vibeOffSeconds > 0 ? `off ${vibeOffSeconds}s` : '';
         if (vibeOffSeconds <= 0) {
           clearInterval(vibeOffInterval);
           vibeOffInterval = null;
-          if (myVibeLevel > 0) applyVibe(myVibeLevel);
+          if (myVibeLevel > 0 && phase !== 'done') applyVibe(myVibeLevel);
         }
-      }, 1000);
+      }, 500);
     } else {
       clearInterval(vibeOffInterval);
       vibeOffInterval = null;
@@ -726,15 +728,20 @@ export function renderBeatDealer(root) {
     const { target, action } = ev.detail;
     if (!ROLES.includes(target)) return;
     if (action === 'start') {
+      if (vibeRunning[target] || vibeTotal[target] <= 0) { render(); return; }
       vibeRunning[target] = true;
       if (myRole === target) {
         myActiveClaim = true;
         if (vibeEnabled) setBtdVibe(claimIntensity[target]);
       }
+      // Count down against a wall-clock deadline: a 1s setInterval that subtracts 1 each
+      // tick runs many times too slow in a background tab / on a locked phone, so the
+      // claimed vibe kept going long after the owed seconds should have run out.
+      claimEndAt[target] = Date.now() + vibeTotal[target] * 1000;
       clearInterval(vibeClaimIntervals[target]);
       vibeClaimIntervals[target] = setInterval(() => {
         if (!vibeRunning[target]) return;
-        vibeTotal[target] = Math.max(0, vibeTotal[target] - 1);
+        vibeTotal[target] = Math.max(0, Math.ceil((claimEndAt[target] - Date.now()) / 1000));
         if (vibeTotal[target] <= 0) {
           vibeRunning[target] = false;
           clearInterval(vibeClaimIntervals[target]);
@@ -745,8 +752,9 @@ export function renderBeatDealer(root) {
         }
         const el = root.querySelector(`.btd-pile-vibe-total[data-vibe-target="${target}"]`);
         if (el) el.textContent = formatCountdown(vibeTotal[target]);
-      }, 1000);
+      }, 250);
     } else if (action === 'pause') {
+      if (vibeRunning[target]) vibeTotal[target] = Math.max(0, Math.ceil((claimEndAt[target] - Date.now()) / 1000));
       vibeRunning[target] = false;
       clearInterval(vibeClaimIntervals[target]);
       vibeClaimIntervals[target] = null;
@@ -810,7 +818,7 @@ export function renderBeatDealer(root) {
     clearInterval(vibeOffInterval);
     ROLES.forEach(r => clearInterval(vibeClaimIntervals[r]));
     vibeOffInterval = null;
-    ROLES.forEach(r => { vibeClaimIntervals[r] = null; });
+    ROLES.forEach(r => { vibeClaimIntervals[r] = null; vibeRunning[r] = false; });
     myActiveClaim = false;
     setBtdVibe(0);
     const r = ev.detail?.role;
@@ -822,6 +830,21 @@ export function renderBeatDealer(root) {
     if (r) departedRoles.delete(r);
     render();
   };
+
+  // Hard stop: end every running claim and silence the round-loss ramp until the next
+  // reveal sets it again (setBtdVibe bypasses the haptics channels, so the panic alone
+  // wouldn't stop a claim's ticking countdown from re-driving the device).
+  const onPanic = () => {
+    clearInterval(vibeOffInterval); vibeOffInterval = null; vibeOffSeconds = 0;
+    ROLES.forEach(r => {
+      if (vibeRunning[r]) vibeTotal[r] = Math.max(0, Math.ceil((claimEndAt[r] - Date.now()) / 1000));
+      clearInterval(vibeClaimIntervals[r]); vibeClaimIntervals[r] = null; vibeRunning[r] = false;
+    });
+    myActiveClaim = false;
+    setBtdVibe(0);
+    render();
+  };
+  window.addEventListener('vibe-panic', onPanic);
 
   if (!isSolo) socket.addEventListener(MSG.BTD_OPP_PLAY, onOppPlay);
   if (!isSolo) socket.addEventListener(MSG.BTD_NEXT_READY, onNextReady);
@@ -844,6 +867,7 @@ export function renderBeatDealer(root) {
     ROLES.forEach(r => { vibeClaimIntervals[r] = null; });
     myActiveClaim = false;
     setBtdVibe(0);
+    window.removeEventListener('vibe-panic', onPanic);
     if (vibeModeBarInstance) { vibeModeBarInstance.destroy(); vibeModeBarInstance = null; }
     if (!isSolo) socket.removeEventListener(MSG.BTD_OPP_PLAY, onOppPlay);
     if (!isSolo) socket.removeEventListener(MSG.BTD_NEXT_READY, onNextReady);

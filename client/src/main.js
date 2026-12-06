@@ -189,7 +189,11 @@ function route() {
   navigate('#/');
 }
 
-window.addEventListener('hashchange', route);
+// Render the new screen only after every other hashchange listener has run. route() is
+// registered first, so calling it directly built the next screen BEFORE the old screen's
+// own hashchange cleanup ran — and that cleanup's haptics.stopAll() then killed whatever
+// the new screen had just started (the results screen's win/lose pattern, a forfeit vibe).
+window.addEventListener('hashchange', () => setTimeout(route, 0));
 initHardStop();
 
 socket.addEventListener('opp_final', (ev) => {

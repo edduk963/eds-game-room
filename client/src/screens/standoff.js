@@ -46,6 +46,7 @@ export function renderStandoff(root) {
   const oppKey = myRole === 'host' ? 'B' : 'A';
 
   let vibeModeBarInstance = null;
+  let escalateTimer = null;
   // Every phase fully reassigns root.innerHTML, wiping any appended child — remount after each.
   function mountVibeModeBar() {
     if (vibeModeBarInstance) vibeModeBarInstance.destroy();
@@ -80,8 +81,12 @@ export function renderStandoff(root) {
     socket.removeEventListener(MSG.SO_CHICKEN_RESULT, onChickenResult);
     socket.removeEventListener(MSG.SO_VIBE_PATTERN, onVibePattern);
     if (vibeModeBarInstance) { vibeModeBarInstance.destroy(); vibeModeBarInstance = null; }
+    clearInterval(escalateTimer); escalateTimer = null;
+    window.removeEventListener('vibe-panic', onPanic);
     haptics.stopAll();
   }, { once: true });
+  const onPanic = () => { clearInterval(escalateTimer); escalateTimer = null; };
+  window.addEventListener('vibe-panic', onPanic);
 
   showPreview();
 
@@ -679,6 +684,9 @@ export function renderStandoff(root) {
 
   function showForfeitPanel(myVibeSeconds, oppVibeSeconds, iWonRound, container, nextFn) {
     if (myVibeSeconds > 0) {
+      // Match the opponent's slider, which starts at 100% — not the level the chicken
+      // round or a previous forfeit left behind.
+      haptics.setForfeitIntensity(1);
       haptics.setWaveVibeMode(true);
       haptics.addForfeitSeconds(myVibeSeconds);
     }
@@ -840,8 +848,8 @@ export function renderStandoff(root) {
     let intensity = 0.5;
 
     haptics.setWaveVibeMode(true);
-    haptics.startForfeitVibe(9999);
     haptics.setForfeitIntensity(intensity);
+    haptics.startForfeitVibe(9999);
 
     root.innerHTML = `
       <div style="min-height:100vh;width:100%;background:#08080f;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font-family:monospace;">
@@ -945,6 +953,7 @@ export function renderStandoff(root) {
     if (iWon) {
       // Winner fires own light vibe immediately
       if (myVibeSeconds > 0) {
+        haptics.setForfeitIntensity(0.5);
         haptics.setWaveVibeMode(true);
         haptics.addForfeitSeconds(myVibeSeconds);
       }
@@ -1033,25 +1042,30 @@ export function renderStandoff(root) {
     root.querySelector('#so-back').addEventListener('click', () => navigate(`#/session/${state.sessionId}`));
   }
 
+  // Intensity is set BEFORE starting so the first command isn't at a stale level.
   function fireVibePattern(pattern, durationOverride) {
     haptics.stopAll();
+    clearInterval(escalateTimer); escalateTimer = null;
     if (pattern === 'slow_burn') {
-      haptics.setWaveVibeMode(false);
-      haptics.startForfeitVibe(durationOverride ?? 240);
+      haptics.setDrivePattern('steady');
       haptics.setForfeitIntensity(0.4);
+      haptics.startForfeitVibe(durationOverride ?? 240);
     } else if (pattern === 'rapid_pulse') {
-      haptics.setWaveVibeMode(true);
-      haptics.startForfeitVibe(durationOverride ?? 180);
+      haptics.setDrivePattern('pulse'); // was the player's own wave pattern, not a pulse
       haptics.setForfeitIntensity(0.9);
+      haptics.startForfeitVibe(durationOverride ?? 180);
     } else if (pattern === 'escalating_waves') {
-      haptics.setWaveVibeMode(true);
-      haptics.startForfeitVibe(durationOverride ?? 300);
+      haptics.setDrivePattern('wave');
       haptics.setForfeitIntensity(0.3);
+      haptics.startForfeitVibe(durationOverride ?? 300);
       let lvl = 0.3;
-      const escalate = setInterval(() => {
+      // Stops with the forfeit — it used to run on forever, changing the intensity of
+      // whatever forfeit came next, even in a different game.
+      escalateTimer = setInterval(() => {
+        if (!haptics.isForfeitActive()) { clearInterval(escalateTimer); escalateTimer = null; return; }
         lvl = Math.min(1, lvl + 0.05);
         haptics.setForfeitIntensity(lvl);
-        if (lvl >= 1) clearInterval(escalate);
+        if (lvl >= 1) { clearInterval(escalateTimer); escalateTimer = null; }
       }, 10000);
     }
   }

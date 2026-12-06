@@ -176,6 +176,19 @@ export function renderUno(root) {
   let gs = null;
   let vibeCtrlEndAt = 0;
   let vibeCtrlTarget = null; // role currently being controlled by my vibe panel
+  let ctrlTargetUntil = 0;   // when someone else's control over MY device expires
+  let ctrlTargetTimer = null;
+  let mirrorTimer = null;
+
+  function stopTargetVibe() {
+    haptics.stopContinuousVibe();
+  }
+  function stopAllLocalVibes() {
+    ctrlTargetUntil = 0;
+    clearTimeout(ctrlTargetTimer); ctrlTargetTimer = null;
+    clearTimeout(mirrorTimer); mirrorTimer = null;
+    haptics.stopContinuousVibe();
+  }
   let vibeModeBarInstance = null;
   // render() fully replaces root.innerHTML on every action, so the disconnect banner is
   // rebuilt from this Set inside the template each time rather than mutated out-of-band.
@@ -196,12 +209,16 @@ export function renderUno(root) {
     gs.currentColor = chosenColor || card.color;
 
     applyCardEffect(card, from, swapTarget);
-    if (card.type === 'draw2' || card.type === 'plus10') haptics.pulse(0.55, 280);
-    else if (card.type === 'wild4') haptics.pulse(0.75, 400);
 
     if (gs.hands[from].length === 0) { endRound(from); return; }
     gs.unoCatchable[from] = gs.hands[from].length === 1;
+    if (gs.hands[from].length === 1) gs.unoStatus[from] = false;
     advanceTurn(card);
+    // Warning buzz goes only to the player a +N / Edge stack is now aimed at — it used
+    // to fire on every client, including the attacker's partner in 3p.
+    if (gs.currentPlayer === myRole && gs.pendingDraw > 0 && (gs.stackKind === 'draw' || gs.stackKind === 'edge')) {
+      haptics.pulse(Math.min(0.9, 0.4 + gs.pendingDraw * 0.05), 250 + Math.min(gs.pendingDraw, 10) * 30);
+    }
     render();
   };
 
@@ -213,6 +230,7 @@ export function renderUno(root) {
     gs.pendingDraw = 0;
     gs.stackKind = null;
     gs.unoCatchable[from] = false;
+    gs.unoStatus[from] = false;
     advanceTurnNormal();
     render();
   };
@@ -250,11 +268,16 @@ export function renderUno(root) {
     render();
   };
 
+  // The controller only sends on slider movement, so a 220ms pulse per message meant the
+  // vibe died the moment they stopped dragging. Hold the level instead, until they send 0,
+  // the control window (known locally — applyTakeCtrl/resolveCounter run on every client)
+  // runs out, or the page is left.
   const onUnoVibeCtrl = (ev) => {
     const { intensity, from, target } = ev.detail;
-    if (from === myRole || !intensity) return;
+    if (from === myRole) return;
     if (target && target !== myRole) return; // control is aimed at a specific player
-    haptics.pulse(intensity, 220);
+    if (!intensity || Date.now() >= ctrlTargetUntil) { stopTargetVibe(); return; }
+    haptics.startContinuousVibe(Math.max(0, Math.min(1, intensity)));
   };
 
   // Non-destructive: a brief network drop can reconnect within a few seconds, so don't
@@ -288,11 +311,29 @@ export function renderUno(root) {
     socket.removeEventListener(MSG.UNO_VIBE_CTRL, onUnoVibeCtrl);
     socket.removeEventListener(MSG.PEER_LEFT, onPeerLeft);
     socket.removeEventListener(MSG.PEER_RECONNECTED, onPeerReconnected);
+    window.removeEventListener('vibe-panic', onPanic);
+    if (vibeCtrlEndAt > 0) socket.send({ type: MSG.UNO_VIBE_CTRL, intensity: 0, from: myRole, target: vibeCtrlTarget });
     vibeCtrlEndAt = 0;
-    socket.send({ type: MSG.UNO_VIBE_CTRL, intensity: 0, from: myRole });
     document.getElementById('uno-vibe-ctrl-panel')?.remove();
+    document.querySelectorAll('.uno-round-overlay, .uno-color-overlay').forEach(el => el.remove());
+    clearTimeout(roundTimer);
+    stopAllLocalVibes();
     if (vibeModeBarInstance) { vibeModeBarInstance.destroy(); vibeModeBarInstance = null; }
   }, { once: true });
+
+  // Hard stop: end any control I'm running (so the panel can't switch the target straight
+  // back on) and drop control others have over me.
+  const onPanic = () => {
+    if (vibeCtrlEndAt > 0) {
+      vibeCtrlEndAt = 0;
+      vibeCtrlTarget = null;
+      document.getElementById('uno-vibe-ctrl-panel')?.remove();
+      if (gs) render();
+    }
+    stopAllLocalVibes();
+  };
+  window.addEventListener('vibe-panic', onPanic);
+  let roundTimer = null;
 
   // ── Vibe control overlay ───────────────────────────────────────────────────
 
@@ -369,13 +410,9 @@ export function renderUno(root) {
   // Auto vibration for a fixed duration with no live driver — used when Mirror
   // makes both players' devices buzz at once.
   function autoBuzz(durationMs) {
-    const end = Date.now() + durationMs;
-    const step = () => {
-      if (Date.now() >= end) return;
-      haptics.pulse(0.6, 300);
-      setTimeout(step, 380);
-    };
-    step();
+    haptics.startContinuousVibe(0.6);
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(() => { mirrorTimer = null; haptics.stopContinuousVibe(); }, durationMs);
   }
 
   function tickVibeBtn() {
@@ -466,6 +503,11 @@ export function renderUno(root) {
   function startControl(controller, target, seconds) {
     if (seconds <= 0 || controller === target) return;
     if (myRole === controller) showVibeControl(seconds * 1000, target);
+    if (myRole === target) {
+      ctrlTargetUntil = Math.max(ctrlTargetUntil, Date.now()) + seconds * 1000;
+      clearTimeout(ctrlTargetTimer);
+      ctrlTargetTimer = setTimeout(() => { ctrlTargetTimer = null; ctrlTargetUntil = 0; stopTargetVibe(); }, ctrlTargetUntil - Date.now());
+    }
   }
 
   // A ctrl stack aimed at the current player is accepted: the stack owner controls
@@ -732,10 +774,6 @@ export function renderUno(root) {
 
     socket.send({ type: MSG.UNO_PLAY, cardId: card.id, chosenColor, from: myRole, swapTarget: swapTarget || undefined });
 
-    if (card.type === 'draw2') haptics.pulse(0.35, 180);
-    if (card.type === 'wild4') haptics.pulse(0.5, 250);
-    if (card.type === 'plus10') haptics.pulse(0.6, 300);
-
     if (gs.hands[myRole].length === 0) { endRound(myRole); return; }
     if (gs.hands[myRole].length === 1) gs.unoStatus[myRole] = false;
     advanceTurn(card);
@@ -886,14 +924,27 @@ export function renderUno(root) {
     socket.addEventListener(MSG.UNO_FORFEIT_CTRL, onForfeitCtrl);
     socket.addEventListener(MSG.UNO_FORFEIT_READY, onForfeitReady);
 
+    const onFfPanic = () => {
+      if (hapticInterval) { clearInterval(hapticInterval); hapticInterval = null; }
+      if (amWinner) {
+        for (const loser of forfeitLosers) ctrlState[loser].intensity = 0;
+        root.querySelectorAll('.ff-slider').forEach(sl => { sl.value = 0; });
+        root.querySelectorAll('.ff-pct-tag').forEach(t => { t.textContent = '0%'; });
+      }
+    };
+    window.addEventListener('vibe-panic', onFfPanic);
+
+    // Auto-advance after 3 minutes
+    const autoAdvance = setTimeout(() => goToResults(), 3 * 60 * 1000);
+
     window.addEventListener('hashchange', () => {
       socket.removeEventListener(MSG.UNO_FORFEIT_CTRL, onForfeitCtrl);
       socket.removeEventListener(MSG.UNO_FORFEIT_READY, onForfeitReady);
+      window.removeEventListener('vibe-panic', onFfPanic);
+      clearTimeout(autoAdvance);
       if (hapticInterval) { clearInterval(hapticInterval); hapticInterval = null; }
+      haptics.stopAll();
     }, { once: true });
-
-    // Auto-advance after 3 minutes
-    setTimeout(() => goToResults(), 3 * 60 * 1000);
 
     const PATTERNS = ['steady', 'pulse', 'wave', 'surge'];
     const PAT_LABELS = { steady: 'Steady', pulse: 'Pulse', wave: 'Wave', surge: 'Surge' };
@@ -992,6 +1043,11 @@ export function renderUno(root) {
   function endRound(winnerRole) {
     if (gs.roundOver) return;
     gs.roundOver = true;
+    // In-game control/mirror vibes belong to the round that just ended.
+    if (vibeCtrlEndAt > 0) socket.send({ type: MSG.UNO_VIBE_CTRL, intensity: 0, from: myRole, target: vibeCtrlTarget });
+    vibeCtrlEndAt = 0; vibeCtrlTarget = null;
+    document.getElementById('uno-vibe-ctrl-panel')?.remove();
+    stopAllLocalVibes();
     const losers = playerRoles.filter(r => r !== winnerRole);
     const pts = losers.reduce((t, r) =>
       t + (gs.hands[r] || []).reduce((s, c) => s + cardScore(c), 0), 0);
@@ -1013,7 +1069,7 @@ export function renderUno(root) {
       </div>
     `;
     document.body.appendChild(overlay);
-    setTimeout(() => {
+    roundTimer = setTimeout(() => {
       overlay.remove();
       if (more) {
         initRound();

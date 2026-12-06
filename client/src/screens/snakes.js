@@ -1404,8 +1404,9 @@ function renderClimber(root) {
     const secs = calcVibeSeconds(head - tail, head, n, snlVibeScale);
 
     if (isSolo) {
-      haptics.startForfeitVibe(secs);
       haptics.setWaveVibeMode(true); // randomly-cycling pattern for the whole vibe
+      haptics.setForfeitIntensity(0.5); // don't inherit the last vibe's level (could be 0)
+      haptics.startForfeitVibe(secs);
       startVibeBanner(secs, '🐍 Snake vibe!');
       setStatus(`Snake vibe — ${secs}s!`);
       const finish = () => { vibeSkipHandler = null; closeVibeWindow(); stopVibeBanner(); haptics.stopAll(); afterResolution(); };

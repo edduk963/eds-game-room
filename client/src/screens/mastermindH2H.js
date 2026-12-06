@@ -679,7 +679,11 @@ export function renderMastermindH2H(root) {
       if (toggleBtn) toggleBtn.textContent = vibeRunning ? 'Stop' : 'Start';
       const now = Date.now();
       if (vibeRunning) {
-        if (myVibeSeconds > 0) haptics.startForfeitVibe(myRemaining);
+        if (myVibeSeconds > 0) {
+          haptics.setWaveVibeMode(true); // pausing clears the pattern — re-arm it
+          haptics.setForfeitIntensity(slider ? slider.value / 100 : 1);
+          haptics.startForfeitVibe(myRemaining);
+        }
         runStartTime = now;
       } else {
         if (runStartTime != null) {

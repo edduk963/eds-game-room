@@ -172,14 +172,14 @@ function _showGameInstructions(state, onReady) {
         <ul class="instructions-list">
           <li>← → or A / D — move left / right</li>
           <li>Space — shoot</li>
-          <li><strong>V — vibe attack:</strong> spend 100 pts → 10s vibe to opponent</li>
+          <li><strong>V — vibe attack:</strong> spend 100 pts → 5s vibe to opponent now, +10s on their forfeit</li>
         </ul>
       </div>
       <div class="instructions-section">
         <div class="instructions-heading">Vibe</div>
         <ul class="instructions-list">
           <li>Your device vibrates when you take damage or opponent scores.</li>
-          <li>Press V to spend 100 pts and send 10s of vibe to your opponent.</li>
+          <li>Shooting invaders and UFOs buzzes your opponent; V sends a bigger hit.</li>
         </ul>
       </div>
       <p class="instructions-forfeit">Loser pays forfeit: <strong>${forfeitSecs}s</strong> vibe after the game.</p>
