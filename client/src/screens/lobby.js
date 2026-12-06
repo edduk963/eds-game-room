@@ -50,6 +50,7 @@ export function renderLobby(root) {
   let selectedBsGridSize = 'standard';
   let selectedBsVibeMultiplier = 1.5;
   let selectedUnoRounds = 5;
+  let selectedWcPlanner = 'host';
   const ALL_UNO_PACKS = ['plus10', 'edge', 'skipall', 'swaphands', 'doubledown', 'ctrl2', 'mirror', 'deflect'];
   // Special cards are all-or-nothing: [] = off, the full list = on.
   let selectedUnoSpecialPacks = [];
@@ -203,6 +204,13 @@ export function renderLobby(root) {
             <div>
               <div class="name-row"><span class="name">UNO</span><span class="vibe-badge">Vibe</span><span class="badge-3p">3P</span></div>
               <div class="desc">Classic UNO — match colors and numbers. Draw 2 and Draw 4 buzz your opponent. Loser forfeits.</div>
+            </div>
+          </div>
+          <div class="game-tile game-tile-selectable" data-game="wildcard">
+            <div class="game-tile-icon">🃏</div>
+            <div>
+              <div class="name-row"><span class="name">Wildcard</span><span class="vibe-badge">Vibe</span></div>
+              <div class="desc">UNO-style duel with different rules for each side. The Planner sees what's coming; the Wildcard cheats into a hidden Stash to escape. Raid, gamble, and bank Remote time on each other.</div>
             </div>
           </div>
           <div class="game-tile game-tile-selectable" data-game="memory">
@@ -420,6 +428,18 @@ export function renderLobby(root) {
           <textarea id="cq-game-forfeit-input" rows="2"
             placeholder="e.g. Loser does whatever the winner says for the rest of the night"
             style="width:100%;box-sizing:border-box;resize:vertical;font-size:13px;line-height:1.5;padding:8px 10px;border-radius:8px;border:1px solid #2a3556;background:#0f1626;color:var(--ink);font-family:inherit;"></textarea>
+        </div>
+      </div>
+      <div id="wc-config" style="display:none">
+        <div class="mm-rounds-row">
+          <span>The Planner is:</span>
+          <div class="mm-rounds-btns" id="wc-planner-btns">
+            <button class="mm-rounds-btn mm-rounds-selected" data-wc-planner="host">Host</button>
+            <button class="mm-rounds-btn ghost" data-wc-planner="guest">Guest</button>
+          </div>
+        </div>
+        <div class="mm-rounds-row" style="font-size:11px;color:var(--muted);margin-top:-6px;">
+          The other player is the Wildcard. 2 players only.
         </div>
       </div>
       <div id="uno-config" style="display:none">
@@ -771,6 +791,8 @@ export function renderLobby(root) {
   const randomFilter1pBtn = root.querySelector('#random-filter-1p');
   const randomFilter2pBtn = root.querySelector('#random-filter-2p');
   const unoConfig = root.querySelector('#uno-config');
+  const wcConfig = root.querySelector('#wc-config');
+  const wcPlannerBtns = root.querySelector('#wc-planner-btns');
   const unoRoundsBtns = root.querySelector('#uno-rounds-btns');
   const unoPacksBtns = root.querySelector('#uno-packs-btns');
   const mmConfig = root.querySelector('#mm-config');
@@ -1232,6 +1254,15 @@ export function renderLobby(root) {
       memVibeDurationsInput.value = selectedMemVibeDurations.join('\n');
     }
     updateMemBudget();
+    const isWc = selectedGame === 'wildcard';
+    wcConfig.style.display = isWc ? 'block' : 'none';
+    wcPlannerBtns.querySelectorAll('[data-wc-planner]').forEach(b => {
+      const sel = b.dataset.wcPlanner === selectedWcPlanner;
+      b.classList.toggle('mm-rounds-selected', sel);
+      b.classList.toggle('ghost', !sel);
+      b.disabled = state.role !== 'host';
+      b.textContent = (b.dataset.wcPlanner === 'host' ? state.hostName : state.guestName) || (b.dataset.wcPlanner === 'host' ? 'Host' : 'Guest');
+    });
     unoConfig.style.display = (isUno && !isRandomLocked) ? 'block' : 'none';
     unoRoundsBtns.querySelectorAll('[data-uno-rounds]').forEach(b => {
       const sel = parseInt(b.dataset.unoRounds, 10) === selectedUnoRounds;
@@ -1246,8 +1277,8 @@ export function renderLobby(root) {
       b.classList.toggle('ghost', !sel);
       b.disabled = state.role !== 'host';
     });
-    const hideForfeit = isHilo || isStl || isWi || isBtd || isSo || isBs || isUno || isSnl || isMemory || isCq || (isLc && !selectedLcTimer) || isRandomLocked;
-    const noEdge = isHilo || isStl || isWi || isBtd || isSo || isLc || isBs || isUno || isSnl || isMemory || isCq || isRandomLocked;
+    const hideForfeit = isHilo || isStl || isWi || isBtd || isSo || isBs || isUno || isWc || isSnl || isMemory || isCq || (isLc && !selectedLcTimer) || isRandomLocked;
+    const noEdge = isHilo || isStl || isWi || isBtd || isSo || isLc || isBs || isUno || isWc || isSnl || isMemory || isCq || isRandomLocked;
     forfeitRow.style.display   = hideForfeit ? 'none' : '';
     edgeModeRow.style.display  = noEdge ? 'none' : '';
     if (noEdge) edgeLivesRow.style.display = 'none';
@@ -1325,6 +1356,7 @@ export function renderLobby(root) {
     bsVibeMultiplier: selectedBsVibeMultiplier,
     unoRounds: selectedUnoRounds,
     unoSpecialPacks: selectedUnoSpecialPacks,
+    wcPlanner: selectedWcPlanner,
     snlMode: selectedSnlMode,
     snlBoardSize: selectedSnlBoardSize,
     snlDensity: selectedSnlDensity,
@@ -1426,6 +1458,7 @@ export function renderLobby(root) {
     if (ev.detail.bsVibeMultiplier !== undefined)  selectedBsVibeMultiplier = ev.detail.bsVibeMultiplier;
     if (ev.detail.unoRounds)                        selectedUnoRounds = ev.detail.unoRounds;
     if (ev.detail.unoSpecialPacks)                  selectedUnoSpecialPacks = ev.detail.unoSpecialPacks;
+    if (ev.detail.wcPlanner)                        selectedWcPlanner = ev.detail.wcPlanner;
     if (ev.detail.snlMode)                          selectedSnlMode = ev.detail.snlMode;
     if (ev.detail.snlBoardSize)                     selectedSnlBoardSize = ev.detail.snlBoardSize;
     if (ev.detail.snlDensity)                       selectedSnlDensity = ev.detail.snlDensity;
@@ -1864,6 +1897,15 @@ export function renderLobby(root) {
     const btn = e.target.closest('[data-uno-rounds]');
     if (!btn) return;
     selectedUnoRounds = parseInt(btn.dataset.unoRounds, 10);
+    paintOptions();
+    sendConfig();
+  });
+
+  wcPlannerBtns.addEventListener('click', (e) => {
+    if (state.role !== 'host') return;
+    const btn = e.target.closest('[data-wc-planner]');
+    if (!btn) return;
+    selectedWcPlanner = btn.dataset.wcPlanner;
     paintOptions();
     sendConfig();
   });

@@ -28,6 +28,7 @@ import { renderUno } from './screens/uno.js';
 import { renderSnakes } from './screens/snakes.js';
 import { renderMemory } from './screens/memory.js';
 import { renderConquest } from './screens/conquest.js';
+import { renderWildcard } from './screens/wildcard.js';
 
 const app = document.getElementById('app');
 
@@ -176,6 +177,12 @@ function route() {
     return;
   }
 
+  if (hash === '#/wildcard') {
+    if (!state.seed) { navigate('#/'); return; }
+    renderWildcard(app);
+    return;
+  }
+
   if (hash === '#/wheel') {
     renderWheel(app);
     return;
@@ -270,6 +277,7 @@ socket.addEventListener('begin', (ev) => {
   state.bsVibeMultiplier = ev.detail.bsVibeMultiplier ?? 1.5;
   if (ev.detail.gameType === 'uno') state.gameRounds = ev.detail.unoRounds || ev.detail.rounds || 5;
   state.unoSpecialPacks = ev.detail.unoSpecialPacks || [];
+  state.wcPlanner = ev.detail.wcPlanner === 'guest' ? 'guest' : 'host';
   state.snlMode = ev.detail.snlMode || 'versus';
   state.snlBoardSize = ev.detail.snlBoardSize || 'standard';
   state.snlDensity = ev.detail.snlDensity || 'even';
@@ -317,6 +325,7 @@ socket.addEventListener('begin', (ev) => {
   else if (gt === 'snakes') navigate('#/snakes');
   else if (gt === 'memory') navigate('#/memory');
   else if (gt === 'conquest') navigate('#/conquest');
+  else if (gt === 'wildcard') navigate('#/wildcard');
   else navigate('#/game');
 });
 

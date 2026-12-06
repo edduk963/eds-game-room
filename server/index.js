@@ -32,6 +32,22 @@ import {
   DEFAULT_ROUND_CAP as CQ_DEFAULT_ROUND_CAP,
 } from '../client/src/game/conquestGame.js';
 import { makeRng as cqMakeRng } from '../client/src/game/seededRng.js';
+import { createWildcardGame, wcAction, wcView, wcDispose } from './wildcard.js';
+
+// Wildcard: map a socket role to its seat ('P' Planner / 'W' Wildcard / null spectator).
+function wcWho(s, role) {
+  const g = s.wc;
+  if (!g) return null;
+  return role === g.roles.P ? 'P' : role === g.roles.W ? 'W' : null;
+}
+function wcSendView(s, role) {
+  const sock = s[role]?.socket;
+  if (!s.wc || !sock || sock.readyState !== 1) return;
+  sock.send(JSON.stringify({ type: 'wc_state', view: wcView(s.wc, wcWho(s, role)) }));
+}
+function wcPushAll(s) {
+  for (const r of ['host', 'guest', 'guest2']) wcSendView(s, r);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3001;
@@ -173,6 +189,7 @@ wss.on('connection', (ws) => {
         }
       }
       broadcast(s, lobbySnapshot(s));
+      if (s.wc && s.status === 'playing') wcSendView(s, role);
       return;
     }
 
@@ -209,7 +226,7 @@ wss.on('connection', (ws) => {
       s.soRoundStartAt = Date.now(); s.soDraftPicks = [];
       s.soHostReady = false; s.soGuestReady = false;
       s.snlHostRollReady = false; s.snlGuestRollReady = false; s.snlTurnIndex = 0;
-      const validGameTypes = ['galactic', 'mastermind', 'endurance', 'tugofwar', 'dice', 'hilo', 'splitloot', 'wizardisland', 'beatdealer', 'standoff', 'lastcall', 'battleships', 'uno', 'snakes', 'memory', 'conquest'];
+      const validGameTypes = ['galactic', 'mastermind', 'endurance', 'tugofwar', 'dice', 'hilo', 'splitloot', 'wizardisland', 'beatdealer', 'standoff', 'lastcall', 'battleships', 'uno', 'snakes', 'memory', 'conquest', 'wildcard'];
       const gameType = validGameTypes.includes(msg.gameType) ? msg.gameType : 'galactic';
       const rounds = Number.isInteger(msg.rounds) && msg.rounds >= 1 && msg.rounds <= 5 ? msg.rounds : 3;
       const mode = msg.mode === 'hard' ? 'hard' : 'easy';
@@ -327,9 +344,28 @@ wss.on('connection', (ws) => {
       const memVibeDurations = Array.isArray(msg.memVibeDurations) ? msg.memVibeDurations.filter(n => Number.isFinite(n)).map(n => Math.max(1, Math.min(600, Math.round(n)))).slice(0, 30) : [];
       const validMemGridSizes = ['4x4', '5x5', '6x6', '8x8'];
       const memGridSize = validMemGridSizes.includes(msg.memGridSize) ? msg.memGridSize : '6x6';
+      const wcPlanner = msg.wcPlanner === 'guest' ? 'guest' : 'host';
+      if (s.wc) { wcDispose(s.wc); s.wc = null; }
+      if (gameType === 'wildcard') {
+        const sess = s;
+        s.wc = createWildcardGame({
+          plannerRole: wcPlanner,
+          wildcardRole: wcPlanner === 'host' ? 'guest' : 'host',
+          hooks: {
+            onChange: () => wcPushAll(sess),
+            onRemote: (targetWho, level) => {
+              const role = sess.wc?.roles[targetWho];
+              const sock = role && sess[role]?.socket;
+              if (sock && sock.readyState === 1) sock.send(JSON.stringify({ type: 'wc_remote_level', level }));
+            },
+            canTimeout: (who) => !!sess[sess.wc?.roles[who]]?.socket,
+            alive: () => getSession(sess.id) === sess,
+          },
+        });
+      }
       s.edgeMode = edgeMode;
       const guest2Name = s.guest2?.name ?? (cqBotEnabled ? 'Computer' : null);
-      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, unoSpecialPacks, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
+      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
       return;
     }
 
@@ -377,7 +413,7 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'lobby_config' && role === 'host') {
-      const validGameTypes = ['galactic', 'mastermind', 'endurance', 'tugofwar', 'dice', 'hilo', 'splitloot', 'wizardisland', 'beatdealer', 'standoff', 'lastcall', 'battleships', 'uno', 'snakes', 'memory', 'conquest'];
+      const validGameTypes = ['galactic', 'mastermind', 'endurance', 'tugofwar', 'dice', 'hilo', 'splitloot', 'wizardisland', 'beatdealer', 'standoff', 'lastcall', 'battleships', 'uno', 'snakes', 'memory', 'conquest', 'wildcard'];
       const validDurations = [15, 30, 60, 120, 300, 600];
       const validHiloModes = ['submission', 'fixed', 'random'];
       broadcast(s, {
@@ -420,6 +456,7 @@ wss.on('connection', (ws) => {
         bsGridSize: ['standard', 'large'].includes(msg.bsGridSize) ? msg.bsGridSize : 'standard',
         bsVibeMultiplier: [1, 1.5, 2, 3].includes(Number(msg.bsVibeMultiplier)) ? Number(msg.bsVibeMultiplier) : 1.5,
         unoSpecialPacks: Array.isArray(msg.unoSpecialPacks) ? msg.unoSpecialPacks.filter(p => ['plus10','edge','skipall','swaphands','doubledown','ctrl2','mirror','deflect'].includes(p)) : [],
+        wcPlanner: msg.wcPlanner === 'guest' ? 'guest' : 'host',
         unoRounds: Number.isInteger(msg.unoRounds) && msg.unoRounds >= 1 && msg.unoRounds <= 10 ? msg.unoRounds : 5,
         snlMode: ['versus', 'solo', 'watched'].includes(msg.snlMode) ? msg.snlMode : 'versus',
         snlBoardSize: ['short', 'standard', 'long'].includes(msg.snlBoardSize) ? msg.snlBoardSize : 'standard',
@@ -1232,6 +1269,26 @@ wss.on('connection', (ws) => {
       return;
     }
     // ── End Battleships ───────────────────────────────────────────────────────
+
+    // ── Wildcard (server-authoritative) ─────────────────────────────────────
+    if (msg.type === 'wc_sync') {
+      wcSendView(s, role);
+      return;
+    }
+    if (msg.type === 'wc_action') {
+      if (!s.wc) return;
+      if (msg.action === 'leave') {
+        wcDispose(s.wc);
+        s.wc = null;
+        broadcast(s, { type: 'wc_closed', from: role });
+        return;
+      }
+      const who = wcWho(s, role);
+      if (!who) return;
+      const err = wcAction(s.wc, who, msg);
+      if (err && msg.action !== 'remote_level') ws.send(JSON.stringify({ type: 'wc_error', error: err }));
+      return;
+    }
 
     // ── UNO messages ─────────────────────────────────────────────────────────
     if (msg.type === 'uno_play') {

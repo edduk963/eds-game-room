@@ -60,6 +60,7 @@ export const state = {
   snlTapOut: false,
   snlAiList: false,
   unoSpecialPacks: [],
+  wcPlanner: 'host',
   memMode: 'versus',
   memForfeitLines: [],
   memVibeDurations: [],
@@ -134,6 +135,7 @@ export function reset() {
   state.snlAmbient = false;
   state.snlTapOut = false;
   state.snlAiList = false;
+  state.wcPlanner = 'host';
   state.memMode = 'versus';
   state.memForfeitLines = [];
   state.memVibeDurations = [];
