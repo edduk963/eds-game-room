@@ -63,14 +63,29 @@ function patternTimeout(fn, ms) {
 // thing the device receives.
 const CMD_TIMEOUT_MS = 1500; // don't let one hung BLE write block every later command
 let _pumpNext = null;        // level waiting to be sent (0 = stop), null = nothing queued
+let _pumpForce = false;      // the queued 0 is a real stop — must reach the toy (see forceStop)
 let _pumpBusy = false;
 let _lastRequested = 0;
 let _settleTimer = null;
 
-function sendLevel(level) {
+function sendLevel(level, force = false) {
   _lastRequested = level;
   _pumpNext = level;
+  _pumpForce = level === 0 && force;
   if (!_pumpBusy) runPump();
+}
+
+// The buttplug server skips any command equal to the last level it SENT for a device.
+// Patterns with off-beats (Pulse, Tease, Cha-Cha, Tempo, Heartbeat) send 0 several times
+// a second; if one of those stop writes is lost over Bluetooth the toy keeps running
+// while the server believes it's at 0 — and from then on every stop, Hard Stop
+// included, is skipped as "no change", leaving the toy stuck on. A real stop therefore
+// first sends a tiny non-zero level (guaranteed to differ, so it's written) and then
+// the stop (now also guaranteed to differ, so it's written too).
+const FORCE_STOP_NUDGE = 0.05;
+async function forceStop(d) {
+  try { await d.vibrate(FORCE_STOP_NUDGE); } catch {}
+  try { await d.stop(); } catch {}
 }
 
 async function runPump() {
@@ -78,8 +93,10 @@ async function runPump() {
   try {
     while (_pumpNext !== null) {
       const lvl = _pumpNext;
+      const force = _pumpForce;
       _pumpNext = null;
-      const sends = devices.map(d => (lvl > 0 ? d.vibrate(lvl) : d.stop()).catch(() => {}));
+      _pumpForce = false;
+      const sends = devices.map(d => (lvl > 0 ? d.vibrate(lvl) : force ? forceStop(d) : d.stop()).catch(() => {}));
       await Promise.race([Promise.all(sends), new Promise(r => setTimeout(r, CMD_TIMEOUT_MS))]);
     }
   } finally {
@@ -88,13 +105,17 @@ async function runPump() {
 }
 
 function stopAllDevices() {
-  // Immediate stop for responsiveness, plus a queued one that is guaranteed to go out
-  // after whatever command is still in flight, plus one more shortly after in case a
-  // timed-out write finally lands late — but only if nothing has asked to vibe since.
-  devices.forEach(d => d.stop().catch(() => {}));
-  sendLevel(0);
+  // A forced stop through the pump — it goes out right after whatever command is still in
+  // flight and can't be skipped as a duplicate — plus one more shortly after in case a
+  // timed-out write finally lands late, but only if nothing has asked to vibe since.
+  // There used to be an extra immediate d.stop() here, sent alongside the pump. With any
+  // pattern that changes level (everything but Vibrate) a write is nearly always in
+  // flight, and Web Bluetooth rejects a second concurrent GATT write: the stop failed on
+  // the toy but the buttplug server had already recorded 0, so the queued stop after it
+  // was skipped as "no change" and the toy stayed on.
+  sendLevel(0, true);
   clearTimeout(_settleTimer);
-  _settleTimer = setTimeout(() => { if (_lastRequested === 0) sendLevel(0); }, 400);
+  _settleTimer = setTimeout(() => { if (_lastRequested === 0) sendLevel(0, true); }, 400);
 }
 
 // A channel just ended (or a pulse/pattern finished): hand the device back to whatever
