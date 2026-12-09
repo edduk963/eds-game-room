@@ -358,8 +358,6 @@ wss.on('connection', (ws) => {
               const sock = role && sess[role]?.socket;
               if (sock && sock.readyState === 1) sock.send(JSON.stringify({ type: 'wc_remote_level', level }));
             },
-            canTimeout: (who) => !!sess[sess.wc?.roles[who]]?.socket,
-            alive: () => getSession(sess.id) === sess,
           },
         });
       }
@@ -601,15 +599,17 @@ wss.on('connection', (ws) => {
       return;
     }
 
-    // A player's resulting hand after a private choice (drop when full, discard, play a
-    // spell) — relayed so every client keeps identical stats. Card ids only.
+    // A player's hand after a private choice, relayed so every client keeps identical
+    // stats. Card ids only. 'card': the whole hand after a pickup (inv, spells).
+    // 'manual': only what left it — cards discarded (drop) and spells played (played).
     if (msg.type === 'wi_inv_sync') {
       const ids = (v) => Array.isArray(v) ? v.filter(n => Number.isInteger(n) && n >= 0 && n < 1000).slice(0, 64) : [];
       broadcast(s, {
         type: 'wi_inv_sync', role,
-        reason: msg.reason === 'manual' ? 'manual' : 'card',
+        reason: manual ? 'manual' : 'card',
         seq: Number.isInteger(msg.seq) ? msg.seq : 0,
-        inv: ids(msg.inv), spells: ids(msg.spells),
+      const manual = msg.reason === 'manual';
+        ...(manual ? { drop: ids(msg.drop), played: ids(msg.played) } : { inv: ids(msg.inv), spells: ids(msg.spells) }),
       }, ws);
       return;
     }

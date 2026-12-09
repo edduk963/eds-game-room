@@ -34,7 +34,7 @@ a computer-controlled enemy who roams the islands.
 - Each stat is the **total** of its cards: two attack cards of +4 and +5 give 9 Attack.
 - Some armour adds a bonus (e.g. *Pants +3 Def*), and one defence card gives +3 per piece of armour you wear.
 - Hand full? Drop a card to make room, or leave the new one.
-- You can discard a card from your hand while choosing where to move.
+- You can discard a card from your hand while choosing where to move (before you confirm your move).
 - **Spells** don't take a slot. *Immediate* spells take effect when picked up and are discarded. *Keep* spells stay in your hand until you play them.
 
 | Stat | Start | Set by |
@@ -136,7 +136,8 @@ Every client simulates the whole game from the shared seed. Only choices travel 
 - `wi_wizard_stat`: the stat lowered on a hit.
 - `wi_cooperate_choice / wi_cooperate_reveal`: tower choices.
 - `wi_coop_combine`: the fighter's attack/defence pick.
-- `wi_inv_sync`: a player's hand after a private choice (dropping a card, discarding, playing a spell), so stats and dice stay identical on every screen.
+- `wi_inv_sync`: keeps every copy of a player's hand identical, so stats and dice match on every screen. `card`: the whole hand after a pickup (what was dropped when full). `manual`: only what left the hand: cards discarded (`drop`) and spells played (`played`). A whole-hand snapshot sent mid-battle could undo armour the others had already knocked off. Each player's syncs are applied in the order they were sent.
+- Cards discarded by choice wait in `pendingDiscard` and join the discard pile at the next turn reveal on every client, so a client that is a step behind can't reshuffle a different deck.
 - `wi_mercy / wi_mercy_go`: the server relays only the first Mercy for each whisper.
 
 Anything that changes shared state must be decided from state every client updates at the same moment. Never base it on when a message happened to arrive.

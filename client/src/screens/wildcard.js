@@ -29,10 +29,12 @@ const QUICK_REF = {
       <b>Each turn:</b> play a match, play a run of 3+ (one colour, in a row, first card matches), Raid the Stash, or draw. You can use one Order as well.<br>
       <b>You can see</b> your next 3 cards.<br>
       <b>Orders (once each):</b> Lock (he has to play by the rules for 2 turns), Recapture (−2 Escape), Audit (look at 1 Stash card).<br>
-      <b>Raid when</b> you think the Stash has a card that doesn't match its colour tag. If you're wrong, you pay.<br>
+      <b>Opening:</b> when he breaks the rules, your next play can also match the card he covered.<br>
+      <b>Raid when</b> you think the Stash has a card that doesn't match its colour tag. Catch a cheat: −2 Escape. If it's honest, you draw 1 and edge.<br>
       <b>Watch out for</b> a full Stash (it cashes in on his next turn) and the Escape track reaching 4.`,
   W: `<b>Your goal:</b> get rid of your cards, or reach 6 Escape.<br>
-      <b>Each turn:</b> play a match, break the rules (+1 Escape, he gets 15s), stash a card face down, or draw.<br>
+      <b>Each turn:</b> play a match, break the rules (+1 Escape, but you draw 1 and he gets 15s and an Opening), stash a card face down (you draw 1), or draw.<br>
+      <b>Getaway:</b> going out only wins once you're on 2+ Escape. Before that, emptying your hand just draws you 2.<br>
       <b>Stash:</b> 3 cards cash in for +2 Escape. Cards that don't match their colour tag are cheats. If he raids and finds one, you pay. If he raids an honest Stash, he pays.<br>
       <b>Chaos cards:</b> Slip, Scramble, Pin, Dare — always playable.<br>
       <b>Every forfeit you get:</b> take it, or flip for Double or Nothing.`,
@@ -41,6 +43,9 @@ const QUICK_REF = {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
+
+// Hover tip: data-tip is shown by the floating tooltip wired up in renderWildcard.
+const tip = (text) => ` data-tip="${esc(text)}"`;
 
 function cardImg(c) {
   if (c.kind === 'wild') return '/cards/wild.png';
@@ -64,7 +69,7 @@ function cardHtml(c, cls = '', attrs = '') {
   if (!c) return `<img src="/cards/back.svg" class="wc-card ${cls}" draggable="false" alt="face-down card" ${attrs}>`;
   if (c.kind === 'chaos') {
     const info = CHAOS_INFO[c.value] || { icon: '?', name: 'Chaos' };
-    return `<div class="wc-card wc-chaos ${cls}" title="${esc(info.desc)}" ${attrs}><span class="wc-chaos-icon">${info.icon}</span><span class="wc-chaos-name">${info.name}</span><span class="wc-chaos-tag">CHAOS</span></div>`;
+    return `<div class="wc-card wc-chaos ${cls}"${tip(`${info.name}: ${info.desc} Always playable; doesn't change the colour.`)} ${attrs}><span class="wc-chaos-icon">${info.icon}</span><span class="wc-chaos-name">${info.name}</span><span class="wc-chaos-tag">CHAOS</span></div>`;
   }
   return `<img src="${cardImg(c)}" class="wc-card ${cls}" draggable="false" alt="${esc(cardLabel(c))}" ${attrs}>`;
 }
@@ -87,7 +92,7 @@ export function renderWildcard(root) {
 
   let remoteLevelIn = 0;    // level the opponent is driving me at
   let curLevel = 0;         // what this device is currently set to
-  let alarmSuppressId = null; // hard stop silences the current alarm forfeit
+  let vibeSuppressIds = new Set(); // hard stop silences the vibe forfeits running at that moment
   let seenForfeits = new Set();
   let spendPanel = null;
   let vibeModeBarInstance = null;
@@ -104,14 +109,16 @@ export function renderWildcard(root) {
     const s = view?.spend?.[opp()];
     return !!(me() && s && msLeft(s.endsInMs) > 0);
   }
-  function myAlarm() {
-    if (!view || !me()) return null;
-    return view.forfeits.find(f => f.who === me() && f.kind === 'vibe' && f.status === 'active' && f.id !== alarmSuppressId) || null;
+  // My vibe forfeits that are running right now ("until" ones, and timed ones with time left).
+  function myVibeForfeits() {
+    if (!view || !me()) return [];
+    return view.forfeits.filter(f => f.who === me() && f.kind === 'vibe' && f.status === 'active'
+      && !vibeSuppressIds.has(f.id) && (f.endsInMs == null || msLeft(f.endsInMs) > 0));
   }
   function applyVibe() {
     let lvl = 0;
     if (incomingActive()) lvl = remoteLevelIn;
-    if (myAlarm()) lvl = Math.max(lvl, ALARM_LEVEL);
+    for (const f of myVibeForfeits()) lvl = Math.max(lvl, f.level ?? ALARM_LEVEL);
     if (lvl === curLevel) return;
     curLevel = lvl;
     if (lvl > 0) haptics.startContinuousVibe(lvl);
@@ -169,7 +176,7 @@ export function renderWildcard(root) {
   const onPeerBack = () => { peerGone = false; render(); };
 
   const onPanic = () => {
-    alarmSuppressId = myAlarm()?.id ?? alarmSuppressId;
+    for (const f of myVibeForfeits()) vibeSuppressIds.add(f.id);
     remoteLevelIn = 0;
     curLevel = 0;
     if (view?.spend?.[me()]) send('remote_stop');
@@ -188,6 +195,31 @@ export function renderWildcard(root) {
 
   const tickTimer = setInterval(tick, 250);
 
+  // Floating hover tip for anything with data-tip (works on cards too, kept inside the viewport).
+  const tipEl = document.createElement('div');
+  tipEl.className = 'wc-tip wc-overlay';
+  document.body.appendChild(tipEl);
+  let tipFor = null;
+  function showTip(el) {
+    tipFor = el;
+    tipEl.textContent = el.dataset.tip;
+    tipEl.style.display = 'block';
+    const r = el.getBoundingClientRect();
+    const tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+    const left = Math.max(6, Math.min(window.innerWidth - tw - 6, r.left + r.width / 2 - tw / 2));
+    const top = r.top - th - 8 >= 6 ? r.top - th - 8 : r.bottom + 8;
+    tipEl.style.left = `${left}px`;
+    tipEl.style.top = `${top}px`;
+  }
+  function hideTip() { tipFor = null; tipEl.style.display = 'none'; }
+  const onTipOver = (e) => {
+    const el = e.target.closest?.('[data-tip]');
+    if (el && el !== tipFor) showTip(el);
+    else if (!el && tipFor) hideTip();
+  };
+  document.addEventListener('mouseover', onTipOver);
+  document.addEventListener('scroll', hideTip, true);
+
   function stopLocal() {
     remoteLevelIn = 0;
     curLevel = 0;
@@ -205,6 +237,8 @@ export function renderWildcard(root) {
     socket.removeEventListener(MSG.PEER_RECONNECTED, onPeerBack);
     window.removeEventListener('vibe-panic', onPanic);
     clearInterval(tickTimer);
+    document.removeEventListener('mouseover', onTipOver);
+    document.removeEventListener('scroll', hideTip, true);
     clearTimeout(errTimer);
     if (view?.spend?.[me()]) send('remote_stop');
     stopLocal();
@@ -221,18 +255,16 @@ export function renderWildcard(root) {
 
   function tick() {
     if (!view) return;
-    const clock = root.querySelector('#wc-clock');
-    if (clock) {
-      const left = msLeft(view.turnEndsInMs);
-      clock.textContent = view.over ? '' : fmt(left);
-      clock.classList.toggle('wc-clock-low', left < 8000);
-    }
     const inEl = root.querySelector('#wc-incoming-left');
     if (inEl && view.spend[opp()]) inEl.textContent = fmt(msLeft(view.spend[opp()].endsInMs));
     if (spendPanel && view.spend[me()]) {
       const t = spendPanel.querySelector('#wc-spend-left');
       if (t) t.textContent = fmt(msLeft(view.spend[me()].endsInMs));
     }
+    root.querySelectorAll('[data-ff-left]').forEach(el => {
+      const f = view.forfeits.find(x => x.id === +el.dataset.ffLeft);
+      if (f && f.endsInMs != null) el.textContent = fmt(msLeft(f.endsInMs));
+    });
     applyVibe();
   }
 
@@ -253,7 +285,7 @@ export function renderWildcard(root) {
       <div class="uno-vibe-ctrl-title">🎮 Remote · ${nameOf(opp())}</div>
       <input type="range" min="0" max="100" value="0" class="uno-vibe-ctrl-slider" id="wc-spend-range">
       <div class="uno-vibe-ctrl-timer" id="wc-spend-left">${fmt(msLeft(mine.endsInMs))}</div>
-      <button class="ghost" id="wc-spend-stop" style="width:100%;margin-top:6px;font-size:12px">Stop (refund the rest)</button>
+      <button class="ghost" id="wc-spend-stop" style="width:100%;margin-top:6px;font-size:12px"${tip('Let go of the remote now. Unused whole seconds go back into your Remote time.')}>Stop (refund the rest)</button>
     `;
     document.body.appendChild(spendPanel);
     const slider = spendPanel.querySelector('#wc-spend-range');
@@ -301,10 +333,10 @@ export function renderWildcard(root) {
     const opts = [];
     if (playable) {
       const what = card.kind === 'chaos' ? CHAOS_INFO[card.value].desc : card.kind === 'wild' ? 'Choose the colour.' : 'Matches — play it.';
-      opts.push(`<button class="btn wc-opt" data-opt="play"><b>Play</b><small>${esc(what)}</small></button>`);
+      opts.push(`<button class="btn wc-opt" data-opt="play"${tip(card.kind === 'chaos' ? 'Play this Chaos card. Always legal, even when Locked, and the colour stays the same.' : card.kind === 'wild' ? 'Play the wild and choose the colour in play. Playing by the rules ends a run-of-4 stroke.' : 'Play this matching card onto the pile. Playing by the rules ends a run-of-4 stroke.')}><b>Play</b><small>${esc(what)}</small></button>`);
     }
-    if (canBreak) opts.push(`<button class="btn wc-opt wc-opt-break" data-opt="break"><b>Break the rules</b><small>+1 Escape · ${nameOf('P')} gets 15s of Remote time</small></button>`);
-    if (canStash) opts.push(`<button class="btn wc-opt wc-opt-stash" data-opt="stash"><b>Stash it</b><small>Tag: <span class="wc-dot" style="background:${COLOR_HEX[tag]}"></span>${tag} — this would be <b class="${honest ? 'wc-honest' : 'wc-cheat'}">${honest ? 'HONEST' : 'A CHEAT'}</b></small></button>`);
+    if (canBreak) opts.push(`<button class="btn wc-opt wc-opt-break" data-opt="break"${tip("Play this card even though it doesn't match. It sets the colour and number. You move +1 on the Escape track, then draw 1 card. The Planner gets 15s of Remote time, and his next play may also match the card you covered. Not allowed while Locked.")}><b>Break the rules</b><small>+1 Escape · you draw 1 · ${nameOf('P')} gets 15s and an Opening</small></button>`);
+    if (canStash) opts.push(`<button class="btn wc-opt wc-opt-stash" data-opt="stash"${tip(`Put this card face down in the Stash, tagged ${tag}, then draw 1. ${view.rules.stashSize} cards cash in for +2 Escape at the start of your next turn. If he Raids and finds a cheat you pay; if it's all honest, he pays.`)}><b>Stash it</b><small>You draw 1 · Tag: <span class="wc-dot" style="background:${COLOR_HEX[tag]}"></span>${tag} — this would be <b class="${honest ? 'wc-honest' : 'wc-cheat'}">${honest ? 'HONEST' : 'A CHEAT'}</b></small></button>`);
     if (!opts.length) {
       onError({ detail: { error: locked ? "You're Locked: only matching cards this turn." : "You can't do anything with that card right now." } });
       return;
@@ -327,9 +359,9 @@ export function renderWildcard(root) {
     const el = overlay(`
       <div class="uno-color-title">Raid the Stash?</div>
       <p class="wc-sheet-text">All ${view.stash.length} card${view.stash.length > 1 ? 's' : ''} get revealed.<br>
-      <b>Any cheat:</b> he takes them back, −1 Escape, edges once per cheat, you get 10s Remote each.<br>
-      <b>All honest:</b> you draw ${view.stash.length}, edge once (Foresight hidden until done), he gets 15s Remote.</p>
-      <button class="btn wc-opt-break" id="wc-raid-go" style="width:100%">Raid!</button>`);
+      <b>Any cheat:</b> he takes them back, −2 Escape, edges once per cheat, you get 10s Remote each.<br>
+      <b>All honest:</b> you draw 1, edge once (Foresight hidden until done), he gets 15s Remote.</p>
+      <button class="btn wc-opt-break" id="wc-raid-go" style="width:100%"${tip('Reveal every Stash card now. This uses your turn.')}>Raid!</button>`);
     el.querySelector('#wc-raid-go').addEventListener('click', () => { el.remove(); send('raid'); });
   }
 
@@ -364,7 +396,7 @@ export function renderWildcard(root) {
       ].join(' ');
       cells.push(`<div class="${cls}">${i === view.rules.escapeTarget ? '🏃' : i}</div>`);
     }
-    return `<div class="wc-esc"><span class="wc-esc-label">Escape</span>${cells.join('')}</div>`;
+    return `<div class="wc-esc"${tip(`Escape track. The Wildcard moves up by breaking the rules (+1), Slip (+1) and cashing in the Stash (+${2}). Caught cheating: −2. Recapture: −2. At ${view.rules.escapeTarget} he escapes and wins. Below ${view.rules.getawayMin} he can't win by going out: emptying his hand just draws him 2. At ${view.rules.alarmEscape}+ the Planner vibes on low until it drops back below ${view.rules.alarmEscape}.`)}><span class="wc-esc-label">Escape</span>${cells.join('')}</div>`;
   }
 
   function stashHtml() {
@@ -375,13 +407,14 @@ export function renderWildcard(root) {
       let badge = '';
       if (me() === 'W') badge = `<span class="wc-badge ${s.honest ? 'wc-honest-bg' : 'wc-cheat-bg'}">${s.honest ? 'honest' : 'cheat'}</span>`;
       else if (s.audited) badge = '<span class="wc-badge wc-audit-bg">👁 audited</span>';
-      slots.push(`<div class="wc-stash-slot" style="border-color:${COLOR_HEX[s.tag]}">
+      const slotTip = `Tagged ${s.tag} (the colour in play when it was stashed). Honest if it's ${s.tag} or a wild, otherwise a cheat.${me() === 'P' && !s.audited ? ' Face down: Audit to peek, or Raid to reveal all.' : ''}`;
+      slots.push(`<div class="wc-stash-slot" style="border-color:${COLOR_HEX[s.tag]}"${tip(slotTip)}>
         ${cardHtml(s.card, 'wc-small')}
         <span class="wc-stash-tag" style="background:${COLOR_HEX[s.tag]}">${s.tag}</span>${badge}</div>`);
     }
     const full = view.stash.length >= view.rules.stashSize;
     return `<div class="wc-stash">
-      <div class="wc-zone-label">Stash ${view.stash.length}/${view.rules.stashSize}${full ? ' — <b class="wc-warn">FULL: cashes in next Wildcard turn</b>' : ''}</div>
+      <div class="wc-zone-label"${tip(`The Wildcard's face-down cards. When it holds ${view.rules.stashSize}, it cashes in at the start of his next turn: +2 Escape, the cards leave the game, and the Planner strokes until his next successful Raid.`)}>Stash ${view.stash.length}/${view.rules.stashSize}${full ? ' — <b class="wc-warn">FULL: cashes in next Wildcard turn</b>' : ''}</div>
       <div class="wc-stash-row">${slots.join('')}</div></div>`;
   }
 
@@ -394,29 +427,47 @@ export function renderWildcard(root) {
         <span class="wc-badge ${e.honest ? 'wc-honest-bg' : 'wc-cheat-bg'}">${e.honest ? 'honest' : 'cheat'}</span></div>`).join('')}</div></details>`;
   }
 
-  function forfeitItemHtml(f) {
-    const mine = f.who === me();
-    const kindLabel = f.kind === 'edge' ? `EDGE${f.count > 1 ? ` ×${f.count}` : ''}` : f.kind === 'stroke' ? 'STROKE' : 'VIBE';
+  const ffKindLabel = (f) => f.kind === 'edge' ? `EDGE${f.count > 1 ? ` ×${f.count}` : ''}` : f.kind === 'stroke' ? 'STROKE' : 'VIBE';
+
+  // One card per forfeit group: a single forfeit, or a combo whose parts landed together
+  // (and are taken or gambled together).
+  function forfeitGroupHtml(parts) {
+    const f0 = parts[0];
+    const mine = f0.who === me();
+    const offered = parts.some(f => f.status === 'offer');
+    const canDouble = parts.some(f => f.kind === 'edge' || f.secs);
+    const tailsText = canDouble ? 'edges double and timed parts run twice as long' : 'it stays, plus an edge';
+    const lines = parts.map(f => {
+      const left = f.endsInMs != null && f.status === 'active' ? ` <span class="wc-ff-left" data-ff-left="${f.id}">${fmt(msLeft(f.endsInMs))}</span>` : '';
+      const done = mine && f.kind === 'edge' && f.status === 'active'
+        ? ` <button class="btn wc-small-btn" data-ff-done="${f.id}"${tip(f.hidesForesight ? 'Tap when you have finished. Your Foresight comes back.' : 'Tap when you have finished this forfeit.')}>Done ✓</button>` : '';
+      return `<div class="wc-ff-text">${parts.length > 1 ? `<span class="wc-ff-part">${ffKindLabel(f)}</span> ` : ''}${esc(f.text)}${left}${done}</div>`;
+    }).join('');
     let actions = '';
-    if (mine && f.status === 'offer') {
+    if (mine && offered) {
       actions = `<div class="wc-ff-actions">
-        <button class="btn wc-small-btn" data-don-take="${f.id}">Take it</button>
-        <button class="btn wc-small-btn wc-don" data-don-flip="${f.id}">🪙 Double or Nothing</button></div>
-        <div class="wc-ff-note">Heads: skip it. Tails: do it twice${f.kind === 'edge' ? '' : ' (plus an edge)'}, and ${nameOf('P')} gets 10s.${f.until ? ' In force while you decide.' : ''}</div>`;
-    } else if (mine && f.kind === 'edge') {
-      actions = `<div class="wc-ff-actions"><button class="btn wc-small-btn" data-ff-done="${f.id}">Done ✓</button></div>`;
-    } else if (f.status === 'offer') {
+        <button class="btn wc-small-btn" data-don-take="${f0.id}"${tip(parts.length > 1 ? 'Accept the whole combo as it is.' : 'Accept the forfeit as it is.')}>Take it</button>
+        <button class="btn wc-small-btn wc-don" data-don-flip="${f0.id}"${tip(`Flip a coin. Heads: skip ${parts.length > 1 ? 'the whole combo' : 'this forfeit'}. Tails: ${tailsText}, and ${nameOf('P')} gets 10s of Remote time.`)}>🪙 Double or Nothing</button></div>
+        <div class="wc-ff-note">Heads: skip ${parts.length > 1 ? 'all of it' : 'it'}. Tails: ${tailsText}, and ${nameOf('P')} gets 10s.${parts.some(f => f.until) ? ' "Until" parts are in force while you decide.' : ''}</div>`;
+    } else if (offered) {
       actions = '<div class="wc-ff-note">Deciding: take it or Double or Nothing…</div>';
     }
-    return `<div class="wc-ff wc-ff-${f.kind}${mine ? ' wc-ff-mine' : ''}">
-      <div class="wc-ff-head"><span class="wc-ff-kind">${kindLabel}</span><span class="wc-ff-who">${mine ? 'You' : nameOf(f.who)}</span></div>
-      <div class="wc-ff-text">${esc(f.text)}</div>${actions}</div>`;
+    const head = parts.length > 1 ? `COMBO · ${parts.map(ffKindLabel).join(' + ')}` : ffKindLabel(f0);
+    return `<div class="wc-ff wc-ff-${parts.length > 1 ? 'combo' : f0.kind}${mine ? ' wc-ff-mine' : ''}">
+      <div class="wc-ff-head"><span class="wc-ff-kind">${head}</span><span class="wc-ff-who">${mine ? 'You' : nameOf(f0.who)}</span></div>
+      ${lines}${actions}</div>`;
   }
 
   function forfeitsHtml() {
     if (!view.forfeits.length) return '';
-    const sorted = [...view.forfeits].sort((a, b) => (b.who === me()) - (a.who === me()));
-    return `<div class="wc-ffs"><div class="wc-zone-label">Forfeits</div>${sorted.map(forfeitItemHtml).join('')}</div>`;
+    const groups = new Map();
+    for (const f of view.forfeits) {
+      const k = f.group ?? f.id;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(f);
+    }
+    const sorted = [...groups.values()].sort((a, b) => (b[0].who === me()) - (a[0].who === me()));
+    return `<div class="wc-ffs"><div class="wc-zone-label">Forfeits</div>${sorted.map(forfeitGroupHtml).join('')}</div>`;
   }
 
   function remoteHtml() {
@@ -424,13 +475,17 @@ export function renderWildcard(root) {
     const bank = view.bank[me()];
     const mine = view.spend[me()];
     const presets = [5, 10, 15, 30].filter(n => n <= bank);
+    const spendTip = (n) => `Spend ${n}s driving ${nameOf(opp())}'s vibe with a slider, any time (even on their turn). One spend at a time. Stop early to get unused seconds back.`;
+    const earnTip = me() === 'P'
+      ? 'You earn Remote time when the Wildcard breaks the rules (+15s), and per cheat you catch in a Raid (+10s), and when he loses a Double or Nothing (+10s). Left over at the end of the game, it is lost.'
+      : 'You earn Remote time when the Planner has to draw because he can\'t play (+5s), raids an honest Stash (+15s), and when you Scramble him (+10s). If you escape, what is left is spent at once; otherwise it is lost at the end.';
     const buttons = mine ? '<span class="wc-muted">Spending — use the slider</span>'
       : bank < view.rules.minSpend ? `<span class="wc-muted">Min spend ${view.rules.minSpend}s</span>`
-      : `${presets.map(n => `<button class="btn wc-small-btn" data-spend="${n}">${n}s</button>`).join('')}${bank > 30 || !presets.includes(bank) ? `<button class="btn wc-small-btn" data-spend="${bank}">All ${bank}s</button>` : ''}`;
+      : `${presets.map(n => `<button class="btn wc-small-btn" data-spend="${n}"${tip(spendTip(n))}>${n}s</button>`).join('')}${bank > 30 || !presets.includes(bank) ? `<button class="btn wc-small-btn" data-spend="${bank}"${tip(spendTip(bank))}>All ${bank}s</button>` : ''}`;
     const incoming = view.spend[opp()]
       ? `<div class="wc-incoming">🎮 ${nameOf(opp())} is driving your vibe — <span id="wc-incoming-left">${fmt(msLeft(view.spend[opp()].endsInMs))}</span></div>` : '';
     return `<div class="wc-remote">
-      <div class="wc-remote-row"><span class="wc-remote-bank">🎮 Remote time: <b>${bank}s</b></span><span class="wc-remote-opp">${nameOf(opp())}: ${view.bank[opp()]}s</span></div>
+      <div class="wc-remote-row"><span class="wc-remote-bank"${tip(earnTip)}>🎮 Remote time: <b>${bank}s</b></span><span class="wc-remote-opp">${nameOf(opp())}: ${view.bank[opp()]}s</span></div>
       <div class="wc-remote-row wc-remote-btns">${view.over ? '' : buttons}</div>${incoming}</div>`;
   }
 
@@ -439,22 +494,27 @@ export function renderWildcard(root) {
     if (!me() || view.over) return '';
     if (me() === 'P') {
       const o = view.orders;
+      const ORDER_TIPS = {
+        lock: "Lock (once per game): for the Wildcard's next 2 turns he has to play by the rules (no breaking, no stashing), and he strokes until the Lock ends.",
+        recapture: 'Recapture (once per game): move the Wildcard 2 back on the Escape track.',
+        audit: 'Audit (once per game): secretly look at 1 card in the Stash. Only you see it.',
+      };
       const orderBtn = (k, label, extraDisabled) =>
-        `<button class="btn wc-order${o[k] ? '' : ' wc-used'}" data-order="${k}" ${!myTurn || !o[k] || view.orderUsedThisTurn || extraDisabled ? 'disabled' : ''}>${label}</button>`;
+        `<button class="btn wc-order${o[k] ? '' : ' wc-used'}" data-order="${k}"${tip(ORDER_TIPS[k] + (o[k] ? ' Use one Order per turn, on top of your normal move.' : ' Already used.'))} ${!myTurn || !o[k] || view.orderUsedThisTurn || extraDisabled ? 'disabled' : ''}>${label}</button>`;
       const main = view.plannerDrawn
-        ? `<button class="btn" id="wc-keep" ${myTurn ? '' : 'disabled'}>Keep it (end turn)</button>`
-        : `<button class="btn ghost" id="wc-draw" ${myTurn ? '' : 'disabled'}>Draw</button>
-           <button class="btn ${runMode ? 'wc-active-btn' : 'ghost'}" id="wc-run" ${myTurn ? '' : 'disabled'}>${runMode ? 'Cancel run' : 'Run…'}</button>
-           <button class="btn wc-raid" id="wc-raid" ${myTurn && view.stash.length ? '' : 'disabled'}>Raid${view.stash.length ? ` (${view.stash.length})` : ''}</button>`;
+        ? `<button class="btn" id="wc-keep"${tip('Keep the card you just drew in your hand and end your turn.')} ${myTurn ? '' : 'disabled'}>Keep it (end turn)</button>`
+        : `<button class="btn ghost" id="wc-draw"${tip("Draw 1 card. If it matches, you can play it straight away. If you had nothing playable, the Wildcard gets 5s of Remote time.")} ${myTurn ? '' : 'disabled'}>Draw</button>
+           <button class="btn ${runMode ? 'wc-active-btn' : 'ghost'}" id="wc-run"${tip('Play 3 or more numbers in a row in one colour, all at once (up or down). The first card has to match. A run of 4+ makes the Wildcard stroke until he next plays a matching card.')} ${myTurn ? '' : 'disabled'}>${runMode ? 'Cancel run' : 'Run…'}</button>
+           <button class="btn wc-raid" id="wc-raid"${tip('Reveal the whole Stash. Any cheat: he takes the cards back, −2 Escape, edges once per cheat, and you get 10s Remote per cheat. All honest: you draw 1, edge once with Foresight hidden, and he gets 15s Remote. Uses your turn.')} ${myTurn && view.stash.length ? '' : 'disabled'}>Raid${view.stash.length ? ` (${view.stash.length})` : ''}</button>`;
       const runBar = runMode
         ? `<div class="wc-runbar">Tap cards in order (3+ in a row, one colour, first must match): <b>${runSel.length}</b> picked
-            <button class="btn wc-small-btn" id="wc-run-go" ${runSel.length >= 3 ? '' : 'disabled'}>Play run</button></div>` : '';
+            <button class="btn wc-small-btn" id="wc-run-go"${tip('Play the selected cards in the order you picked them.')} ${runSel.length >= 3 ? '' : 'disabled'}>Play run</button></div>` : '';
       return `<div class="wc-actions">${main}</div>${runBar}
         <div class="wc-orders"><span class="wc-zone-label">Orders${view.orderUsedThisTurn ? ' (used this turn)' : ''}:</span>
           ${orderBtn('lock', '🔒 Lock')}${orderBtn('recapture', '⛓ Recapture', view.escape === 0)}${orderBtn('audit', '👁 Audit', !view.stash.length)}</div>`;
     }
     return `<div class="wc-actions">
-      <button class="btn ghost" id="wc-draw" ${myTurn ? '' : 'disabled'}>Draw</button>
+      <button class="btn ghost" id="wc-draw"${tip('Draw 1 card and end your turn.')} ${myTurn ? '' : 'disabled'}>Draw</button>
       <span class="wc-muted">Tap a card to play, break the rules or stash it.</span></div>
       ${view.lockTurns > 0 ? `<div class="wc-lock">🔒 Locked: play by the rules (${view.lockTurns} turn${view.lockTurns > 1 ? 's' : ''} left)</div>` : ''}`;
   }
@@ -478,7 +538,7 @@ export function renderWildcard(root) {
       <div class="wc-over-how">${how}</div>
       ${o.lines.map(l => `<div class="wc-over-line">${esc(l)}</div>`).join('')}
       ${view.forfeits.length ? '<div class="wc-over-line wc-muted">Finish the forfeits below, then head back.</div>' : ''}
-      <button class="btn" id="wc-back">Back to lobby</button></div>`;
+      <button class="btn" id="wc-back"${tip('Return to the lobby. Unfinished forfeits are still owed.')}>Back to lobby</button></div>`;
   }
 
   function render() {
@@ -507,7 +567,7 @@ export function renderWildcard(root) {
     }).join('');
 
     const foresight = iAm === 'P'
-      ? `<div class="wc-foresight"><div class="wc-zone-label">Foresight — your next cards</div>
+      ? `<div class="wc-foresight"><div class="wc-zone-label"${tip('Foresight: you always see the top 3 cards of your deck, next card first. Scramble shuffles them away; an honest Raid hides them until you finish your edge.')}>Foresight — your next cards</div>
           <div class="wc-stash-row">${view.foresightHidden
             ? '<span class="wc-muted">Hidden until you finish your edge</span>'
             : (view.foresight || []).map(c => cardHtml(c, 'wc-small')).join('') || '<span class="wc-muted">Deck empty</span>'}</div></div>`
@@ -515,13 +575,13 @@ export function renderWildcard(root) {
 
     const oppMinis = Array.from({ length: Math.min(view.handCounts[o], 14) }, () => '<img src="/cards/back.svg" class="uno-back-mini" draggable="false" alt="">').join('');
 
+    hideTip();
     root.innerHTML = `
       <div class="uno-game wc-game">
         <div class="uno-header wc-header">
           <span class="wc-role wc-role-${iAm || 'spec'}">${iAm ? `You: ${ROLE_NAME[iAm]}` : 'Spectating'}</span>
-          <span class="wc-clock" id="wc-clock"></span>
         </div>
-        ${peerGone && !view.over ? `<div class="hilo-disconnect-row"><span>Your opponent disconnected — the clock waits for them.</span><button id="wc-leave" class="ghost">Return to Lobby</button></div>` : ''}
+        ${peerGone && !view.over ? `<div class="hilo-disconnect-row"><span>Your opponent disconnected — waiting for them to reconnect.</span><button id="wc-leave" class="ghost">Return to Lobby</button></div>` : ''}
         ${closedBy ? `<div class="hilo-disconnect-row"><span>${names[closedBy] || 'A player'} left the game.</span><button id="wc-leave" class="ghost">Return to Lobby</button></div>` : ''}
         ${escapeTrackHtml()}
         <div class="uno-opp-zone wc-opp${view.turn === o ? ' uno-active-player' : ''}">
@@ -532,7 +592,8 @@ export function renderWildcard(root) {
           <div class="uno-discard-wrap">
             ${cardHtml(top, 'wc-discard')}
             ${colourBadge}
-            <div class="uno-pile-label">Play: <b style="color:${COLOR_HEX[view.color] || '#fff'}">${view.color || '?'}</b>${view.value != null ? ` · ${view.value === 'skip' ? 'Skip' : view.value === 'draw2' ? '+2' : view.value}` : ''}</div>
+            <div class="uno-pile-label"${tip(iAm === 'W' ? 'Match this colour or number. Wilds and Chaos cards are always playable.' : 'Match this colour or number.')}>Play: <b style="color:${COLOR_HEX[view.color] || '#fff'}">${view.color || '?'}</b>${view.value != null ? ` · ${view.value === 'skip' ? 'Skip' : view.value === 'draw2' ? '+2' : view.value}` : ''}</div>
+            ${view.opening && view.turn === 'P' ? `<div class="wc-opening"${tip("He broke the rules, so the Planner's next play may match either the card on top or the one it covered. It lasts until the Planner plays or his turn ends.")}>🔓 Opening: also <b style="color:${COLOR_HEX[view.opening.color] || '#fff'}">${view.opening.color || '?'}</b>${view.opening.value != null ? ` · ${(v => v === 'skip' ? 'Skip' : v === 'draw2' ? '+2' : v)(view.opening.value)}` : ''}</div>` : ''}
           </div>
           ${stashHtml()}
         </div>

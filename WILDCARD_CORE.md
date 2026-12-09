@@ -30,7 +30,7 @@ player's vibe, to use whenever they choose.
 
 | | Planner | Wildcard |
 |---|---|---|
-| Deck | Numbers 1–9 in 4 colours (two of each), plus Skips and +2s. **No wilds** | Numbers 1–9 in 4 colours (one of each), plus 8 wilds and 8 Chaos cards |
+| Deck | Numbers 1–9 in 4 colours (two of each), plus Skips and +2s. **No wilds** | Numbers 1–9 in 4 colours (one of each), plus 4 wilds and 8 Chaos cards |
 | Starting hand | 7 cards | 7 cards |
 | Special | 3 **Orders**, each usable once per game. They sit beside your hand, not in your deck | Chaos cards are shuffled into your deck |
 
@@ -51,6 +51,9 @@ On your turn, do **one** of these:
 3. **Raid the Stash** (only if it has cards in it). See "The Stash".
 4. **Draw 1 card.** If you can play it, you can play it straight away.
 
+**Opening:** when the Wildcard breaks the rules, your next play may match **either** the card he
+played or the card it covered. It lasts until you play or your turn ends.
+
 You can also use **one Order** on your turn, in addition to the above.
 
 | Order (once per game each) | Effect |
@@ -67,9 +70,9 @@ On your turn, do **one** of these:
 
 1. **Play a card** that matches the colour or number, or a wild (choose the colour), or a Chaos
    card (always playable, doesn't change the colour).
-2. **Break the rules:** play any card at all. **+1 Escape.** The Planner gets **15s of Remote
-   time**.
-3. **Stash a card:** put a card face down in your Stash (see below).
+2. **Break the rules:** play any card at all. **+1 Escape**, then **draw 1 card**. The Planner
+   gets **15s of Remote time** and an **Opening** (his next play may match the card you covered).
+3. **Stash a card:** put a card face down in your Stash (see below), then **draw 1 card**.
 4. **Draw 1 card.**
 
 | Chaos card | Effect |
@@ -96,8 +99,8 @@ The Stash is how the Wildcard cheats.
 
 | What the Raid finds | What happens |
 |---|---|
-| **At least one cheat** | The Wildcard takes all the Stash cards back into his hand and goes **1 back** on the Escape track. He **edges once per cheat**. The Planner gets **10s of Remote time per cheat** |
-| **All honest** | The Stash cards are discarded. The Planner draws 1 card for each one and **edges once, with his Foresight hidden until he's finished**. The Wildcard gets **15s of Remote time** |
+| **At least one cheat** | The Wildcard takes all the Stash cards back into his hand and goes **2 back** on the Escape track. He **edges once per cheat**. The Planner gets **10s of Remote time per cheat** |
+| **All honest** | The Stash cards are discarded. The Planner draws **1 card** and **edges once, with his Foresight hidden until he's finished**. The Wildcard gets **15s of Remote time** |
 
 ---
 
@@ -118,42 +121,38 @@ whether to Raid, and the Planner can wait until the Wildcard is about to stash.
 
 ---
 
-## The turn clock
-
-Each turn has **30 seconds**. If the clock runs out, you draw 1 card and your turn ends. **The
-clock keeps running while you do a forfeit**, so being distracted costs you in the game too.
-
----
-
 ## Forfeits
 
 The app announces every forfeit and tracks it for you. **"Until" forfeits** carry on while play
-continues, and the app ends them automatically.
+continues, and the app ends them automatically. **Timed forfeits** ("for 45s") show a countdown
+and clear themselves.
 
-Both players face the **same set of forfeits**: 2 edges, 2 strokes and 1 vibe. What sets them off
-is different for each role.
+Each trigger **draws one option at random** from a small pool. Options in a pool cost about the
+same, and some are **combos**: two forfeits that land together. Both players have mirrored pools;
+only the triggers differ.
 
-| Forfeit | The Planner gets it when… | The Wildcard gets it when… |
-|---|---|---|
-| **Edge** | he raids an honest Stash. His Foresight is hidden until he's finished | he's caught cheating in a Raid (once per cheat) |
-| **Edge** | he loses a Dare (and draws 3) | he loses a Dare (and draws 3) |
-| **Stroke until…** | the Stash cashes in, **until** his next successful Raid | the Planner plays a run of 4 or more, **until** he next plays a matching card |
-| **Stroke until…** | the Wildcard plays Pin, **until** he plays a card of the current colour | the Planner uses Lock, **until** the Lock ends |
-| **Vibe on low until…** | the Escape track reaches 4, **until** it drops below 4 | the Planner is down to 2 cards or fewer, **until** he's back above 2 |
+| Trigger | Planner | Wildcard | Pool (one is drawn) |
+|---|---|---|---|
+| **Raid goes wrong** | raids an honest Stash (his Foresight is hidden while it runs) | caught cheating (scaled per cheat) | Edge once · Stroke 30–90s (60s per cheat) · Vibe on medium 45s · **Combo:** stroke 30s + vibe on low 30s |
+| **Lost a Dare** | loses a Dare (and draws 3) | loses a Dare (and draws 3) | Edge once · Vibe on high 20s · **Combo:** stroke 60s + vibe on low 60s · **Combo:** edge once + vibe on medium 15s |
+| **"Until" forfeit** | the Stash cashes in, **until** his next successful Raid | the Planner plays a run of 4+, **until** he next plays a matching card | Stroke until… · Vibe on low until… · **Combo:** stroke until… + vibe on medium 20s |
+| **"Until" forfeit** | the Wildcard plays Pin, **until** he plays a card of that colour | the Planner uses Lock, **until** the Lock ends | (same pool) |
+| **Alarm** | the Escape track reaches 4, **until** it drops below 4 | the Planner is down to 2 cards or fewer, **until** he's back above 2 | Vibe on low until… · **Combo:** vibe on low until… + stroke 30s |
 
-Each stroke forfeit ends when the player does something in the game: the Planner by Raiding or
+Each "until" forfeit ends when the player does something in the game: the Planner by Raiding or
 matching the colour, the Wildcard by playing by the rules. The two alarms mirror each other. Each
 player feels it when he's close to losing.
 
-### The Planner's forfeits are fixed
+### The Planner takes what he draws
 
-You always know the price in advance. Nothing is left to chance.
+The forfeit is drawn at random, but he can't gamble it away.
 
 ### The Wildcard's forfeits are a gamble
 
-**Double or Nothing:** whenever you're given a forfeit, you can flip a coin. Heads, you skip it.
-Tails, you do it twice, and the Planner gets 10s of Remote time. On average you end up doing the
-same amount as the Planner. Your luck just decides whether you do none or double.
+**Double or Nothing:** whenever you're given a forfeit or a combo, you can flip a coin for the
+whole thing. Heads, you skip it. Tails, edges double and timed parts run twice as long (an
+"until" on its own stays, plus an edge), and the Planner gets 10s of Remote time. On average you
+end up doing the same amount as the Planner. Your luck just decides whether you do none or double.
 
 ---
 
@@ -164,7 +163,10 @@ same amount as the Planner. Your luck just decides whether you do none or double
 | **The Planner goes out** | The Wildcard edges once for every 2 cards he still has (hand plus Stash). One Double or Nothing flip covers all of it |
 | **The Planner goes out with the Wildcard on 0 or 1 Escape** | As above, plus a tier-3 forfeit: claim-later vibe minutes |
 | **The Wildcard reaches 6 Escape** | The Planner takes {d10} minutes of vibe under the Wildcard's control, to be claimed later. **The Wildcard's leftover Remote time is spent at once** |
-| **The Wildcard goes out** | The Planner edges {d6} times |
+| **The Wildcard goes out** (on 2+ Escape) | The Planner edges {d6} times |
+
+**Getaway:** the Wildcard can only win by going out once he's on **2 or more Escape**. If he
+empties his hand before that, he draws 2 cards and play goes on.
 
 Any Remote time left at the end of the game is lost, except in a Wildcard escape, so spend it
 during the game.
@@ -181,15 +183,17 @@ during the game.
 > **You can see** your next 3 cards.
 > **Orders (once each):** Lock (he has to play by the rules for 2 turns), Recapture (−2 Escape),
 > Audit (look at 1 Stash card).
-> **Raid when** you think the Stash has a card that doesn't match its colour tag. If you're wrong,
-> you pay.
+> **Opening:** when he breaks the rules, your next play can also match the card he covered.
+> **Raid when** you think the Stash has a card that doesn't match its colour tag. Catch a cheat:
+> −2 Escape. If it's honest, you draw 1 and edge.
 > **Watch out for** a full Stash (it cashes in on his next turn) and the Escape track reaching 4.
 
 ### Wildcard
 
 > **Your goal:** get rid of your cards, or reach 6 Escape.
-> **Each turn:** play a match, break the rules (+1 Escape, he gets 15s), stash a card face down,
-> or draw.
+> **Each turn:** play a match, break the rules (+1 Escape, but you draw 1 and he gets 15s and an
+> Opening), stash a card face down (you draw 1), or draw.
+> **Getaway:** going out only wins once you're on 2+ Escape.
 > **Stash:** 3 cards cash in for +2 Escape. Cards that don't match their colour tag are cheats. If
 > he raids and finds one, you pay. If he raids an honest Stash, he pays.
 > **Chaos cards:** Slip, Scramble, Pin, Dare.
@@ -214,20 +218,33 @@ during the game.
 - **Audit** now looks into the Stash, so it ties into the main contest.
 - **Slip** added: a simple Chaos card that just moves the Wildcard up the Escape track.
 
-**Forfeit balance:** each role gets 2 edges, 2 "stroke until" forfeits and 1 "vibe until" alarm
-during play. Recapture no longer comes with an edge, because the Escape loss is enough. The
-Wildcard's caught-cheating and run-of-4 forfeits used to be random tier-1 draws. They're now a
-fixed edge and a stroke, so the physical load is comparable. Double or Nothing keeps his expected
+**Balance pass (simulated, 3000 games per strategy):** the first draft let the Wildcard win
+about 75–90% of games, mostly by *going out*: a break was a free discard and +1 Escape at once,
+and 8 wilds meant he almost never got stuck (he won ~65% even playing plain UNO). Changes:
+breaking and stashing each draw 1 card (so neither is a free way to empty his hand); Opening for the Planner after a break; wilds 8 → 4; Getaway (no going-out
+win below 2 Escape); an honest Raid costs the Planner 1 card (was 1 per Stash card) and a caught
+cheat costs 2 Escape (was 1). Against the strongest bots (6 Planner × 8 Wildcard strategies), the
+best pairing is now ~50/50 (was ~17% for the Planner). The Wildcard now wins almost entirely by
+escaping, and games run ~40 turns. Tunables
+are in `WC` at the top of `server/wildcard.js`.
+
+**Forfeit balance:** each role has the same five trigger slots (Raid gone wrong, Dare, two
+"until" forfeits, one alarm), and each slot draws from the same pool for both roles, so the
+physical load stays comparable while the exact forfeit varies. The pools live in `POOL` in
+`server/wildcard.js`; vibe strengths are in `VIBE` (low 0.2, medium 0.45, high 0.75). Recapture
+doesn't come with an edge, because the Escape loss is enough. Double or Nothing keeps his expected
 load the same (50% chance of 0, 50% chance of 2) and only makes it swingier.
 
 **App rules players don't need to know:**
 
 - A player has at most one "until" forfeit at a time. If another one arrives, it's converted into a
-  single edge.
+  single edge. Timed forfeits don't count towards that limit.
+- A hard stop silences the vibe forfeits running at that moment.
 - Raid is disabled when the Stash is empty.
 
 **Untested numbers to adjust after playtesting:** Escape target (6), Stash size (3) and payout
-(+2), Remote time amounts, the alarm at 4, and the 30-second clock.
+(+2), Remote time amounts and the alarm at 4. (There's no turn clock: turns take as long as
+  they take.)
 
 **Code:**
 

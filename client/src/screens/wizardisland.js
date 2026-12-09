@@ -9,7 +9,7 @@ import {
   createGameState, resolveDestinations, moveWizardAfterTurn, planTowerFight,
   collectIslandCard, addCardToPlayer, discardFromInventory,
   startBattle, startGroupWizardBattle, doBattleRound, reduceWizardStat, retreatFromBattle,
-  drawWizardSpell, checkWinCondition, redealIslands, applyInventorySync, battlesAreEndless,
+  drawWizardSpell, checkWinCondition, redealIslands, applyInventorySync, applyHandRemoval, battlesAreEndless,
   lureLevel, decideWizardAction,
   getAttack, getDefence, getMaxStamina, getArmourCount,
 } from '../game/wizardIslandGame.js';
@@ -108,6 +108,7 @@ export function renderWizardIsland(root) {
       <div id="wi-hand" style="flex-shrink:0;background:#0d0d18;border-top:1px solid #2a2a3a;padding:6px 8px;display:flex;gap:6px;align-items:center;overflow-x:auto;min-height:fit-content;"></div>
       <div id="wi-actions" style="padding:8px;display:flex;gap:6px;justify-content:center;background:#111;border-top:1px solid #2a2a3a;flex-shrink:0;flex-wrap:wrap;min-height:fit-content;align-items:center;"></div>
       <div id="wi-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:100;align-items:center;justify-content:center;"></div>
+      <div id="wi-popup" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:150;align-items:center;justify-content:center;"></div>
     </div>`;
 
   const vibeModeBarInstance = initVibeModeBar(root.querySelector('#wi-root'));
@@ -115,6 +116,7 @@ export function renderWizardIsland(root) {
   const canvas = root.querySelector('#wi-canvas');
   const ctx = canvas.getContext('2d');
   const overlay = root.querySelector('#wi-overlay');
+  const popup = root.querySelector('#wi-popup');
 
   // ── Canvas / board drawing ────────────────────────────────────────────────
   const BOARD_ISLAND_POS = [
@@ -860,17 +862,20 @@ export function renderWizardIsland(root) {
     const box = makeBox();
     box.innerHTML = `
       ${bigCardHTML(card)}
-      ${gs.phase === 'choosing' ? '' : '<div style="font-size:10px;color:#778;text-align:center;margin-bottom:8px;">You can discard while choosing where to move.</div>'}
+      ${canChoose() ? '' : '<div style="font-size:10px;color:#778;text-align:center;margin-bottom:8px;">You can discard while choosing where to move.</div>'}
       <div style="display:flex;gap:8px;justify-content:center;">
-        ${gs.phase === 'choosing' ? '<button class="ghost" id="hc-discard" style="color:#ff6b4a;border-color:#ff6b4a;">Discard</button>' : ''}
+        ${canChoose() ? '<button class="ghost" id="hc-discard" style="color:#ff6b4a;border-color:#ff6b4a;">Discard</button>' : ''}
         <button id="hc-close">Keep</button>
       </div>`;
-    showOverlay(box);
-    box.querySelector('#hc-close').addEventListener('click', closeOverlay);
+    showPopup(box);
+    box.querySelector('#hc-close').addEventListener('click', closePopup);
     box.querySelector('#hc-discard')?.addEventListener('click', () => {
-      const removed = discardFromInventory(gs, myKey, idx);
-      closeOverlay();
-      sendInvSync('manual');
+      // Only before my move is sent: the server then orders this hand sync ahead of the
+      // turn reveal on every client, so nobody fights with a different hand.
+      if (!canChoose() || gs.players[myKey].inventory[idx] !== card) { closePopup(); return; }
+      const removed = discardFromInventory(gs, myKey, idx, true);
+      closePopup();
+      if (removed) sendHandRemoval({ drop: [removed._id] });
       updateHud(); drawBoard();
       if (removed) setStatus(`Discarded: ${removed.label || removed.name}`);
     });
@@ -884,11 +889,12 @@ export function renderWizardIsland(root) {
         <button id="spell-play">Play now</button>
         <button class="ghost" id="spell-cancel">Keep</button>
       </div>`;
-    showOverlay(box);
+    showPopup(box);
     box.querySelector('#spell-play').addEventListener('click', () => {
+      if (gs.players[myKey].spells[idx] !== spell) { closePopup(); return; }
       gs.players[myKey].spells.splice(idx, 1);
-      closeOverlay();
-      sendInvSync('manual');
+      closePopup();
+      sendHandRemoval({ played: [spell._id] });
       if (spell.name === 'Premonition') { premonitionTurns = 3; drawBoard(); }
       renderHand();
       if (isRuleSpell(spell)) addActiveRule(spell.name, spell.description, gs.players[myKey].name);
@@ -897,7 +903,7 @@ export function renderWizardIsland(root) {
       socket.send({ type: MSG.WI_SPELL_PLAY, spellName: spell.name });
       setStatus(`Played: ${spell.name} — ${spell.description}`);
     });
-    box.querySelector('#spell-cancel').addEventListener('click', closeOverlay);
+    box.querySelector('#spell-cancel').addEventListener('click', closePopup);
   }
 
   // ── Status / actions ──────────────────────────────────────────────────────
@@ -920,6 +926,17 @@ export function renderWizardIsland(root) {
     overlay.style.display = 'none';
     overlay.innerHTML = '';
   }
+  // Hand-card details open on their own layer above the main overlay, so looking at a
+  // card mid-battle (or mid-forfeit) never replaces — and loses — that screen.
+  function showPopup(el) {
+    popup.style.display = 'flex';
+    popup.innerHTML = '';
+    popup.appendChild(el);
+  }
+  function closePopup() {
+    popup.style.display = 'none';
+    popup.innerHTML = '';
+  }
 
   // A large card face: the type's art, its name, value and rule text.
   function bigCardHTML(card, sub) {
@@ -941,9 +958,12 @@ export function renderWizardIsland(root) {
   // (what to drop when full, a manual discard, playing a held spell). The owner sends
   // their resulting hand; everyone else applies it so stats — and therefore dice —
   // stay identical on every screen. 'card' syncs answer a specific card pickup (one
-  // per pickup, in order); 'manual' syncs are spontaneous.
+  // per pickup, in order) with the whole hand. 'manual' syncs are spontaneous and carry
+  // only what left the hand (a card dropped, a spell played): a whole-hand snapshot taken
+  // mid-battle could undo an armour loss the other clients have already applied.
+  // Each player's syncs are applied strictly in the order they were sent: a manual sync
+  // waits behind any pickup sync before it until this client has reached that pickup.
   let invSyncSeq = 0;
-  const lastSyncSeq = {};
   const syncQueue = {};
   const syncWaiter = {};
   function sendInvSync(reason) {
@@ -953,29 +973,36 @@ export function renderWizardIsland(root) {
       inv: p.inventory.map(c => c._id), spells: p.spells.map(c => c._id),
     });
   }
+  function sendHandRemoval({ drop = [], played = [] }) {
+    socket.send({ type: MSG.WI_INV_SYNC, reason: 'manual', seq: ++invSyncSeq, drop, played });
+  }
   function applySync(key, d, pendingCard) {
-    if ((d.seq ?? 0) < (lastSyncSeq[key] ?? 0)) {
-      // Stale (a newer manual sync already landed): only make sure a skipped card
-      // still reaches the discard pile.
-      if (pendingCard && !gs.players[key].inventory.includes(pendingCard)) gs.discard.push(pendingCard);
-    } else {
-      lastSyncSeq[key] = d.seq ?? 0;
-      applyInventorySync(gs, key, d.inv, d.spells, pendingCard);
-    }
+    applyInventorySync(gs, key, d.inv, d.spells, pendingCard);
     updateHud(); drawBoard();
   }
+  function applyRemoval(key, d) {
+    applyHandRemoval(gs, key, d.drop || [], d.played || []);
+    updateHud(); drawBoard();
+  }
+  function pumpSyncs(key) {
+    const q = (syncQueue[key] ??= []);
+    while (q.length) {
+      if (q[0].reason === 'manual') { applyRemoval(key, q.shift()); continue; }
+      if (!syncWaiter[key]) break;
+      const cb = syncWaiter[key]; syncWaiter[key] = null;
+      cb(q.shift());
+    }
+  }
   function awaitInvSync(key, cb) {
-    const q = syncQueue[key];
-    if (q && q.length) cb(q.shift());
-    else syncWaiter[key] = cb;
+    syncWaiter[key] = cb;
+    pumpSyncs(key);
   }
   const onInvSync = (ev) => {
     const d = ev.detail || {};
     const key = keyForRole(d.role);
     if (!key || key === myKey || !gs.players[key]) return;
-    if (d.reason === 'manual') { applySync(key, d, null); return; }
-    if (syncWaiter[key]) { const cb = syncWaiter[key]; syncWaiter[key] = null; cb(d); }
-    else (syncQueue[key] ??= []).push(d);
+    (syncQueue[key] ??= []).push(d);
+    pumpSyncs(key);
   };
   // Another player collected `card`: add it on our copy, then wait for their sync.
   function resolveRemoteCard(key, card, done) {
@@ -1195,9 +1222,14 @@ export function renderWizardIsland(root) {
   }
   // The server relays only the first Mercy for each whisper, to everyone (including
   // the presser), so every client queues the same summons in the same order.
+  // Only message order decides (pendingMercy is set here and cleared at the next turn
+  // reveal); mercySummons is cleared when the wizard moves, which happens at a different
+  // moment on each client, so it must not decide whether a press counts. mercySummons is
+  // always empty by the next reveal: he moves every turn he doesn't whisper, and he
+  // never whispers while it's set.
   const onMercyGo = (ev) => {
     const key = keyForRole(ev.detail?.role);
-    if (gs.pendingMercy == null && gs.mercySummons == null && gs.players[key]) gs.pendingMercy = key;
+    if (gs.pendingMercy == null && gs.players[key]) gs.pendingMercy = key;
   };
 
   // ── Card handling overlay ─────────────────────────────────────────────────
@@ -1580,6 +1612,9 @@ export function renderWizardIsland(root) {
     };
 
     const onBattleRollReady = (ev) => {
+      // This fight is over (just not closed yet): the ready is for the next one. Keep it
+      // for that battle; echoing it from here would let its roll arrive before it opens.
+      if (bs.ended && !bs.pendingWizardHit) { earlyRollReady = ev.detail || {}; return; }
       const { target } = ev.detail || {};
       if (bs.mode === 'ffa' && typeof target === 'string' && !bs.targetKey) bs.targetKey = target;
       if (!iActThisRound() && !gs._myBattleRollReady) {
@@ -1740,18 +1775,25 @@ export function renderWizardIsland(root) {
       showOverlay(box);
       box.querySelector('#bt-ok').addEventListener('click', () => {
         closeOverlay();
-        const betrayerPlayer = gs.players[betrayer];
-        const origAtk = gs.wizard.attack, origDef = gs.wizard.defence;
-        gs.wizard.attack += getAttack(betrayerPlayer);
-        gs.wizard.defence += getDefence(betrayerPlayer);
+        const unboost = boostWizard(gs.players[betrayer]);
         startBattle(gs, 'wizard', cooperator, null);
-        showBattleOverlay(() => {
-          gs.wizard.attack = origAtk;
-          gs.wizard.defence = origDef;
-          onDone();
-        });
+        showBattleOverlay(() => { unboost(); onDone(); });
       });
     }
+  }
+
+  // A betrayer's attack and defence are added to the wizard for one fight. Returns the
+  // undo, which takes back only that boost: stats the cooperators knocked off him during
+  // the fight stay knocked off (never below 1, as with any hit).
+  function boostWizard(betrayer) {
+    const atk = getAttack(betrayer), def = getDefence(betrayer);
+    gs.wizard.attack += atk;
+    gs.wizard.defence += def;
+    return () => {
+      gs.wizard.attack = Math.max(1, gs.wizard.attack - atk);
+      gs.wizard.defence = Math.max(1, gs.wizard.defence - def);
+      updateHud();
+    };
   }
 
   // 3-participant majority-rule outcomes (see planTowerFight in wizardIslandGame.js).
@@ -1774,16 +1816,10 @@ export function renderWizardIsland(root) {
     if (plan.type === 'coop_duo_plus_betrayer') {
       setStatus(`🤝 ${esc(namesOf(plan.cooperators))} cooperate — 🗡 ${esc(gs.players[plan.betrayer].name)} betrays and boosts the wizard!`);
       setTimeout(() => {
-        const b = gs.players[plan.betrayer];
-        const origAtk = gs.wizard.attack, origDef = gs.wizard.defence;
-        gs.wizard.attack += getAttack(b);
-        gs.wizard.defence += getDefence(b);
+        const unboost = boostWizard(gs.players[plan.betrayer]);
         startGroupWizardBattle(gs, plan.cooperators);
         updateHud(); drawBoard();
-        showBattleOverlay(() => {
-          gs.wizard.attack = origAtk; gs.wizard.defence = origDef;
-          onDone();
-        });
+        showBattleOverlay(() => { unboost(); onDone(); });
       }, 600);
       return;
     }
@@ -1803,16 +1839,10 @@ export function renderWizardIsland(root) {
     // one_betrays (2-of-3 case reached via planTowerFight, not the classic 2p path above)
     setStatus(`🗡 ${esc(gs.players[plan.betrayer].name)} betrays! ${esc(gs.players[plan.cooperator].name)} must fight alone against a boosted wizard.`);
     setTimeout(() => {
-      const b = gs.players[plan.betrayer];
-      const origAtk = gs.wizard.attack, origDef = gs.wizard.defence;
-      gs.wizard.attack += getAttack(b);
-      gs.wizard.defence += getDefence(b);
+      const unboost = boostWizard(gs.players[plan.betrayer]);
       startBattle(gs, 'wizard', plan.cooperator, null);
       updateHud(); drawBoard();
-      showBattleOverlay(() => {
-        gs.wizard.attack = origAtk; gs.wizard.defence = origDef;
-        onDone();
-      });
+      showBattleOverlay(() => { unboost(); onDone(); });
     }, 600);
   }
 
@@ -2052,33 +2082,6 @@ export function renderWizardIsland(root) {
     });
   }
 
-  // ── Inventory viewer ──────────────────────────────────────────────────────
-  function showInventoryOverlay() {
-    const me = gs.players[myKey];
-    const box = makeBox();
-    const rows = me.inventory.map((card, i) =>
-      `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid #2a2a3a;font-size:11px;">
-        <div>${cardEmoji(card)} <strong>${esc(card.label || card.name)}</strong><br><span style="color:#888;">${esc(card.description || '')}</span></div>
-        <button data-idx="${i}" class="discard-btn ghost" style="font-size:10px;color:#ff6b4a;border-color:#ff6b4a;padding:3px 8px;margin-left:8px;">Discard</button>
-      </div>`
-    ).join('');
-    box.innerHTML = `
-      <div style="font-size:13px;font-weight:bold;color:#c4a0e0;margin-bottom:10px;">Inventory (${me.inventory.length}/${me.maxInventory})</div>
-      ${rows || '<div style="color:#555;text-align:center;">Empty</div>'}
-      <div style="text-align:center;margin-top:14px;"><button class="ghost" id="inv-close">Close</button></div>`;
-    showOverlay(box);
-    box.querySelectorAll('.discard-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const idx = parseInt(btn.dataset.idx);
-        const removed = discardFromInventory(gs, myKey, idx);
-        closeOverlay();
-        updateHud(); drawBoard();
-        if (removed) setStatus(`Discarded: ${removed.label || removed.name}`);
-      });
-    });
-    box.querySelector('#inv-close').addEventListener('click', closeOverlay);
-  }
-
   // ── End screen ────────────────────────────────────────────────────────────
   function showEndScreen(winnerKey, reason) {
     gs.phase = 'ended';
@@ -2090,7 +2093,6 @@ export function renderWizardIsland(root) {
     const iWon = Array.isArray(winnerKey) ? winnerKey.includes(myKey) : winnerKey === myKey;
     const box = makeBox();
     const myForfeits = gs.players[myKey].forfeitLog;
-    const oppForfeits = gs.players[oppKey].forfeitLog;
     const forfeitHTML = (forfeits, label, color) =>
       forfeits.length ? `<div style="margin-bottom:10px;"><div style="font-weight:bold;color:${color};font-size:12px;margin-bottom:4px;">${label}:</div>${forfeits.map(f => `<div style="font-size:11px;color:#e8dfc8;padding:3px 0;border-bottom:1px solid #1a1a2e;">• ${esc(f.text)}</div>`).join('')}</div>` : '';
 
@@ -2098,7 +2100,7 @@ export function renderWizardIsland(root) {
       <div style="font-size:20px;font-weight:bold;color:${iWon ? '#40cc80' : '#ff4040'};text-align:center;margin-bottom:6px;">${iWon ? '🏆 Victory!' : '💀 Defeated'}</div>
       <div style="font-size:12px;color:#888;text-align:center;margin-bottom:16px;">${esc(reason)}</div>
       ${forfeitHTML(myForfeits, 'Your forfeits', '#4a9eff')}
-      ${forfeitHTML(oppForfeits, `${esc(gs.players[oppKey].name)}'s forfeits`, '#ff6b4a')}
+      ${otherKeys.map(k => forfeitHTML(gs.players[k].forfeitLog, `${esc(gs.players[k].name)}'s forfeits`, TOKEN_COLOR[k])).join('')}
       <div style="text-align:center;"><button id="end-lobby">Back to Lobby</button></div>`;
     showOverlay(box);
     box.querySelector('#end-lobby').addEventListener('click', () => {
@@ -2243,10 +2245,6 @@ export function renderWizardIsland(root) {
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
-function cardEmoji(card) {
-  return { attack: '⚔', defence: '🛡', stamina: '❤', armour: '🧥', spell: '🔮' }[card.type] || '📦';
-}
-
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }

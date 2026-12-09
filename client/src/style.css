@@ -3283,8 +3283,6 @@ button.ghost {
 .wc-role-P { background: #1e3a8a; color: #dbeafe; }
 .wc-role-W { background: #7c2d12; color: #ffedd5; }
 .wc-role-spec { background: #333; color: #ccc; }
-.wc-clock { font-size: 20px; font-weight: 900; font-variant-numeric: tabular-nums; color: var(--ink); min-width: 44px; text-align: right; }
-.wc-clock-low { color: var(--warn); }
 .wc-muted { color: var(--muted); font-size: 12px; }
 .wc-warn { color: var(--warn); }
 .wc-zone-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 4px; }
@@ -3388,6 +3386,7 @@ button.ghost {
 .wc-sheet-text { font-size: 13px; color: var(--muted); line-height: 1.5; }
 .wc-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .wc-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 14px; }
+.wc-opening { margin-top: 4px; font-size: 12px; color: var(--gold); text-align: center; }
 .wc-opt small { font-size: 11px; opacity: .85; font-weight: 400; }
 .wc-opt-break { background: linear-gradient(135deg, #dc2626, #991b1b); color: #fff; border: none; }
 .wc-opt-stash { background: linear-gradient(135deg, #4b5563, #1f2937); color: #fff; border: none; }
@@ -3396,3 +3395,13 @@ button.ghost {
 .wc-over-title { font-size: 26px; font-weight: 900; }
 .wc-over-how { color: var(--muted); }
 .wc-over-line { font-size: 14px; }
+.wc-ff-combo { border-left-color: #facc15; }
+.wc-ff-part { font-size: 10px; font-weight: 700; opacity: 0.7; margin-right: 4px; }
+.wc-ff-left { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--gold); margin-left: 4px; }
+
+.wc-tip { position: fixed; z-index: 100000; display: none; max-width: 260px; padding: 8px 10px; border-radius: 8px;
+  background: #0b1020f2; border: 1px solid rgba(92,255,212,.45); color: var(--ink); font-size: 12px; line-height: 1.45;
+  box-shadow: 0 6px 20px rgba(0,0,0,.5); pointer-events: none; }
+[data-tip] { cursor: help; }
+button[data-tip], .wc-hand [data-tip] { cursor: pointer; }
+button[data-tip]:disabled { cursor: not-allowed; }

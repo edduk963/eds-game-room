@@ -8,8 +8,6 @@
 // Hooks the caller supplies:
 //   onChange()                 — state changed; push fresh views to everyone
 //   onRemote(targetWho, level) — drive the target's vibe (0 = off) during a Remote spend
-//   canTimeout(who)            — false while that player is disconnected (clock waits)
-//   alive()                    — false once the session is gone; the game disposes itself
 
 export const WC = {
   ESCAPE_TARGET: 6,
@@ -17,7 +15,13 @@ export const WC = {
   STASH_PAYOUT: 2,
   ALARM_ESCAPE: 4,   // Planner's alarm: Escape track at or above this
   ALARM_HAND: 2,     // Wildcard's alarm: Planner at or below this many cards
-  TURN_MS: 30_000,
+  WILDS: 4,          // wilds in the Wildcard's deck (was 8 — they made plain UNO a win for him)
+  BREAK_DRAW: 1,     // cards the Wildcard draws when he breaks the rules (a break isn't a free discard)
+  STASH_DRAW: 1,     // …and when he stashes: the Stash is an Escape engine, not a way to empty his hand
+  GETAWAY_MIN: 2,    // Escape he needs before going out counts; below it, going out = draw GETAWAY_DRAW
+  GETAWAY_DRAW: 2,
+  RAID_HONEST_DRAW: 1, // cards the Planner draws for raiding an honest Stash
+  RAID_CHEAT_ESCAPE: 2, // Escape the Wildcard loses when a Raid catches a cheat
   MIN_SPEND: 5,
   REMOTE: {
     BREAK: 15,          // Planner earns when the Wildcard breaks the rules
@@ -52,7 +56,7 @@ function buildWildcardDeck() {
   const d = [];
   let i = 0;
   for (const color of COLORS) for (let n = 1; n <= 9; n++) d.push({ id: `W${i++}`, owner: 'W', kind: 'num', color, value: n });
-  for (let k = 0; k < 8; k++) d.push({ id: `W${i++}`, owner: 'W', kind: 'wild', color: null, value: null });
+  for (let k = 0; k < WC.WILDS; k++) d.push({ id: `W${i++}`, owner: 'W', kind: 'wild', color: null, value: null });
   for (const c of CHAOS) for (let k = 0; k < 2; k++) d.push({ id: `W${i++}`, owner: 'W', kind: 'chaos', color: null, value: c });
   return d;
 }
@@ -88,8 +92,6 @@ export function createWildcardGame({ plannerRole, wildcardRole, rng = Math.rando
     value: null,
     turn: 'P',
     turnNo: 0,
-    turnEndsAt: 0,
-    turnTimer: null,
     escape: 0,
     stash: [],           // { card, tag, honest }
     outOfGame: [],       // cards removed by a Stash cash-in
@@ -97,11 +99,13 @@ export function createWildcardGame({ plannerRole, wildcardRole, rng = Math.rando
     orders: { lock: true, recapture: true, audit: true },
     orderUsedThisTurn: false,
     lockTurns: 0,
+    opening: null,       // { color, value } the Planner may still match after a break
     plannerDrawn: null,  // id of a just-drawn card the Planner may still play this turn
     bank: { P: 0, W: 0 },
     spend: { P: null, W: null }, // { endsAt, timer }
-    forfeits: [],        // { id, who, kind: 'edge'|'stroke'|'vibe', count, text, until, status, hidesForesight }
+    forfeits: [],        // { id, group, who, kind: 'edge'|'stroke'|'vibe', count, text, until, secs, level, endsAt, status, hidesForesight }
     nextForfeitId: 1,
+    ffTimers: new Map(), // forfeit id → timeout for timed forfeits
     log: [],
     lastRaid: null,
     over: null,
@@ -125,10 +129,11 @@ export function createWildcardGame({ plannerRole, wildcardRole, rng = Math.rando
 export function wcDispose(g) {
   if (!g || g.disposed) return;
   g.disposed = true;
-  clearTimeout(g.turnTimer); g.turnTimer = null;
   for (const who of ['P', 'W']) {
     if (g.spend[who]) { clearTimeout(g.spend[who].timer); g.spend[who] = null; }
   }
+  for (const t of g.ffTimers.values()) clearTimeout(t);
+  g.ffTimers.clear();
 }
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -144,7 +149,10 @@ function changed(g) { g.hooks.onChange?.(); }
 
 function matches(g, card) {
   if (card.kind === 'wild' || card.kind === 'chaos') return true;
-  return card.color === g.color || (g.value != null && card.value === g.value);
+  if (card.color === g.color || (g.value != null && card.value === g.value)) return true;
+  // Opening: after a break, the Planner may still match what was in play before it.
+  const o = card.owner === 'P' && g.opening;
+  return !!o && (card.color === o.color || (o.value != null && card.value === o.value));
 }
 
 // Cards the player could legally play right now (the Planner can't play wilds/chaos — he
@@ -181,25 +189,107 @@ function hasUntil(g, who) {
   return g.forfeits.some(f => f.who === who && f.until);
 }
 
-function giveForfeit(g, who, f) {
-  let { kind, count = 1, text, until = null, hidesForesight = false } = f;
-  if (until && hasUntil(g, who)) {
-    // A player carries at most one "until" forfeit; a second becomes a single edge.
-    kind = 'edge'; count = 1; until = null;
-    text = `Edge once (was "${text}", but you're already on an "until" forfeit)`;
-  }
-  const ff = {
-    id: g.nextForfeitId++, who, kind, count, text, until, hidesForesight,
-    // The Wildcard may gamble every forfeit with Double or Nothing.
-    status: who === 'W' ? 'offer' : 'active',
-  };
-  g.forfeits.push(ff);
-  log(g, `Forfeit for ${NAME[who]}: ${text}${kind === 'edge' && count > 1 ? ` (×${count})` : ''}.`);
-  return ff;
+// Vibe strengths for vibe forfeits (the client drives the toy at this level).
+const VIBE = { low: 0.2, medium: 0.45, high: 0.75 };
+
+function fmtSecs(secs) {
+  return secs >= 60 && secs % 60 === 0 ? `${secs / 60} min` : secs > 60 ? `${Math.floor(secs / 60)}m ${secs % 60}s` : `${secs}s`;
 }
+// Text for a timed part, rebuilt whenever its length changes (Double or Nothing).
+function timedText(f) {
+  const what = f.kind === 'stroke' ? 'Stroke' : `Vibe on ${Object.keys(VIBE).find(k => VIBE[k] === f.level) || 'low'}`;
+  return `${what} for ${fmtSecs(f.secs)}${f.hidesForesight ? ' (Foresight hidden until it ends)' : ''}`;
+}
+
+// Gives one forfeit, or a combo of several parts that land (and are gambled) together.
+// Each part: { kind, count?, text?, until?, secs?, level?, hidesForesight? }. A part with
+// `secs` is timed: it runs for that long once active, then clears itself.
+function giveForfeit(g, who, partOrParts) {
+  const parts = Array.isArray(partOrParts) ? partOrParts : [partOrParts];
+  const group = g.nextForfeitId;
+  const made = [];
+  for (const part of parts) {
+    let { kind, count = 1, text, until = null, secs = 0, level = null, hidesForesight = false } = part;
+    if (kind === 'vibe' && level == null) level = VIBE.low;
+    if (until && hasUntil(g, who)) {
+      // A player carries at most one "until" forfeit; a second becomes a single edge.
+      kind = 'edge'; count = 1; until = null; level = null;
+      text = `Edge once (was "${text}", but you're already on an "until" forfeit)`;
+    }
+    const ff = {
+      id: g.nextForfeitId++, group, who, kind, count, text, until, secs, level, endsAt: 0, hidesForesight,
+      // The Wildcard may gamble every forfeit with Double or Nothing.
+      status: who === 'W' ? 'offer' : 'active',
+    };
+    if (secs) ff.text = timedText(ff);
+    g.forfeits.push(ff);
+    made.push(ff);
+    if (ff.status === 'active') activateForfeit(g, ff);
+  }
+  const desc = made.map(f => `${f.text}${f.kind === 'edge' && f.count > 1 ? ` (×${f.count})` : ''}`).join(' + ');
+  log(g, `Forfeit for ${NAME[who]}: ${desc}.`);
+  return made;
+}
+
+function activateForfeit(g, f) {
+  f.status = 'active';
+  if (!f.secs || f.endsAt) return;
+  f.endsAt = now() + f.secs * 1000;
+  g.ffTimers.set(f.id, setTimeout(() => {
+    g.ffTimers.delete(f.id);
+    if (g.disposed || !g.forfeits.includes(f)) return;
+    g.forfeits = g.forfeits.filter(x => x !== f);
+    log(g, `${NAME[f.who]} is done: ${f.text}.`);
+    changed(g);
+  }, f.secs * 1000));
+}
+
+function dropForfeit(g, f) {
+  const t = g.ffTimers.get(f.id);
+  if (t) { clearTimeout(t); g.ffTimers.delete(f.id); }
+}
+
+// ── Forfeit pools ── each trigger draws one entry at random. Entries in a pool are meant
+// to cost about the same; some are combos. Shapes are mirrored between the two roles.
+const pick = (g, arr) => arr[Math.floor(g.rng() * arr.length)];
+const POOL = {
+  // Planner raids an honest Stash. Foresight stays hidden while any part runs.
+  honestRaid: (g) => pick(g, [
+    [{ kind: 'edge', text: 'Edge once (Foresight hidden until you finish)', hidesForesight: true }],
+    [{ kind: 'stroke', secs: 30 * roll(g, 3), hidesForesight: true }],
+    [{ kind: 'vibe', secs: 45, level: VIBE.medium, hidesForesight: true }],
+    [{ kind: 'stroke', secs: 30, hidesForesight: true }, { kind: 'vibe', secs: 30, level: VIBE.low, hidesForesight: true }],
+  ]),
+  // Wildcard caught with `n` cheats — the same shapes, scaled per cheat.
+  cheatCaught: (g, n) => pick(g, [
+    [{ kind: 'edge', count: n, text: 'Edge once per cheat caught' }],
+    [{ kind: 'stroke', secs: 60 * n }],
+    [{ kind: 'vibe', secs: 45 * n, level: VIBE.medium }],
+    [{ kind: 'stroke', secs: 30 * n }, { kind: 'vibe', secs: 30 * n, level: VIBE.low }],
+  ]),
+  // Lost a Dare (either player; they also draw 3).
+  dare: (g) => pick(g, [
+    [{ kind: 'edge', text: 'Edge once (lost the Dare)' }],
+    [{ kind: 'vibe', secs: 20, level: VIBE.high }],
+    [{ kind: 'stroke', secs: 60 }, { kind: 'vibe', secs: 60, level: VIBE.low }],
+    [{ kind: 'edge', text: 'Edge once (lost the Dare)' }, { kind: 'vibe', secs: 15, level: VIBE.medium }],
+  ]),
+  // An "until" forfeit: stroke, vibe on low, or stroke plus a short medium burst.
+  until: (g, key, untilText) => pick(g, [
+    [{ kind: 'stroke', text: `Stroke until ${untilText}`, until: key }],
+    [{ kind: 'vibe', text: `Vibe on low until ${untilText}`, until: key, level: VIBE.low }],
+    [{ kind: 'stroke', text: `Stroke until ${untilText}`, until: key }, { kind: 'vibe', secs: 20, level: VIBE.medium }],
+  ]),
+  // The alarms are always a vibe-on-low "until"; sometimes with a stroke on top.
+  alarm: (g, key, untilText) => pick(g, [
+    [{ kind: 'vibe', text: `Vibe on low until ${untilText}`, until: key, level: VIBE.low }],
+    [{ kind: 'vibe', text: `Vibe on low until ${untilText}`, until: key, level: VIBE.low }, { kind: 'stroke', secs: 30 }],
+  ]),
+};
 
 function endUntil(g, who, key) {
   const before = g.forfeits.length;
+  g.forfeits.filter(f => f.who === who && f.until === key).forEach(f => dropForfeit(g, f));
   g.forfeits = g.forfeits.filter(f => !(f.who === who && f.until === key));
   if (g.forfeits.length !== before) log(g, `${NAME[who]}'s "until" forfeit is over.`);
 }
@@ -207,7 +297,7 @@ function endUntil(g, who, key) {
 function checkAlarms(g) {
   const e = g.escape;
   if (e >= WC.ALARM_ESCAPE && g.prevEscape < WC.ALARM_ESCAPE) {
-    giveForfeit(g, 'P', { kind: 'vibe', text: `Vibe on low until the Escape track drops below ${WC.ALARM_ESCAPE}`, until: 'alarmP' });
+    giveForfeit(g, 'P', POOL.alarm(g, 'alarmP', `the Escape track drops below ${WC.ALARM_ESCAPE}`));
   } else if (e < WC.ALARM_ESCAPE) {
     endUntil(g, 'P', 'alarmP');
   }
@@ -215,7 +305,7 @@ function checkAlarms(g) {
 
   const h = g.hands.P.length;
   if (h <= WC.ALARM_HAND && g.prevPlannerHand > WC.ALARM_HAND) {
-    giveForfeit(g, 'W', { kind: 'vibe', text: `Vibe on low until the Planner is back above ${WC.ALARM_HAND} cards`, until: 'alarmW' });
+    giveForfeit(g, 'W', POOL.alarm(g, 'alarmW', `the Planner is back above ${WC.ALARM_HAND} cards`));
   } else if (h > WC.ALARM_HAND) {
     endUntil(g, 'W', 'alarmW');
   }
@@ -235,19 +325,13 @@ function addBank(g, who, secs, why) {
 
 // ── Turns ────────────────────────────────────────────────────────────────────
 
-function armTurnTimer(g, ms) {
-  clearTimeout(g.turnTimer);
-  g.turnEndsAt = now() + ms;
-  g.turnTimer = setTimeout(() => onTurnTimeout(g), ms);
-}
-
 function startTurn(g, who) {
   if (g.over) return;
   g.turn = who;
   g.turnNo++;
   g.orderUsedThisTurn = false;
   g.plannerDrawn = null;
-  armTurnTimer(g, WC.TURN_MS);
+  if (who === 'W') g.opening = null;
   if (who === 'W' && g.stash.length >= WC.STASH_SIZE) cashIn(g);
 }
 
@@ -263,25 +347,6 @@ function endTurn(g) {
   startTurn(g, other(g.turn));
 }
 
-function onTurnTimeout(g) {
-  g.turnTimer = null;
-  if (g.disposed || g.over) return;
-  if (g.hooks.alive && !g.hooks.alive()) { wcDispose(g); return; }
-  const who = g.turn;
-  // Don't burn the turn of someone who has dropped off — wait for them.
-  if (g.hooks.canTimeout && !g.hooks.canTimeout(who)) { armTurnTimer(g, WC.TURN_MS); changed(g); return; }
-  log(g, `${NAME[who]} ran out of time.`);
-  if (who === 'P' && g.plannerDrawn) {
-    endTurn(g);
-  } else {
-    if (who === 'P' && !g.hands.P.some(c => matches(g, c))) addBank(g, 'W', WC.REMOTE.FORCED_DRAW, 'the Planner had to draw');
-    draw(g, who, 1);
-    checkAlarms(g);
-    endTurn(g);
-  }
-  changed(g);
-}
-
 function cashIn(g) {
   const n = g.stash.length;
   g.outOfGame.push(...g.stash.map(s => s.card));
@@ -289,7 +354,7 @@ function cashIn(g) {
   g.audited.clear();
   log(g, `The Stash cashes in (${n} cards leave the game).`);
   addEscape(g, WC.STASH_PAYOUT, 'Stash cashed in');
-  giveForfeit(g, 'P', { kind: 'stroke', text: 'Stroke until your next successful Raid', until: 'cashin' });
+  giveForfeit(g, 'P', POOL.until(g, 'cashin', 'your next successful Raid'));
   checkAlarms(g);
   if (g.escape >= WC.ESCAPE_TARGET) finish(g, 'W', 'escape');
 }
@@ -310,6 +375,12 @@ function takeFromHand(g, who, id) {
 
 // After any play: escape win, going out, alarms. Returns true if the game ended.
 function afterPlay(g, who) {
+  // Getaway: the Wildcard can only go out once he's broken out a little. Short of that,
+  // emptying his hand just deals him fresh cards.
+  if (who === 'W' && g.hands.W.length === 0 && g.escape < WC.GETAWAY_MIN) {
+    const got = draw(g, 'W', WC.GETAWAY_DRAW);
+    if (got.length) log(g, `No getaway yet (Escape below ${WC.GETAWAY_MIN}) — the Wildcard draws ${got.length}.`);
+  }
   checkAlarms(g);
   if (g.hands[who].length === 0) { finish(g, who, 'out'); return true; }
   if (g.escape >= WC.ESCAPE_TARGET) { finish(g, 'W', 'escape'); return true; }
@@ -326,6 +397,7 @@ function plannerPlay(g, cardId) {
   takeFromHand(g, 'P', cardId);
   const byColour = card.color === g.color;
   placeOnDiscard(g, card);
+  g.opening = null;
   log(g, `The Planner plays ${cardName(card)}.`);
   if (byColour) endUntil(g, 'P', 'pin');
   if (card.kind === 'draw2') {
@@ -353,10 +425,11 @@ function plannerRun(g, cardIds) {
   if (!matches(g, cards[0])) return "The first card of the run doesn't match.";
   const byColour = cards[0].color === g.color;
   for (const c of cards) { takeFromHand(g, 'P', c.id); placeOnDiscard(g, c); }
+  g.opening = null;
   log(g, `The Planner plays a run: ${cards.map(c => c.value).join('-')} ${cards[0].color}.`);
   if (byColour) endUntil(g, 'P', 'pin');
   if (cards.length >= 4) {
-    giveForfeit(g, 'W', { kind: 'stroke', text: 'Stroke until you next play a matching card', until: 'run4' });
+    giveForfeit(g, 'W', POOL.until(g, 'run4', 'you next play a matching card'));
   }
   if (afterPlay(g, 'P')) return null;
   endTurn(g);
@@ -374,16 +447,16 @@ function plannerRaid(g) {
   if (cheats > 0) {
     log(g, `RAID! ${cheats} cheat${cheats > 1 ? 's' : ''} found.`);
     g.hands.W.push(...revealed.map(s => s.card));
-    addEscape(g, -1, 'caught cheating');
-    giveForfeit(g, 'W', { kind: 'edge', count: cheats, text: `Edge once per cheat caught` });
+    addEscape(g, -WC.RAID_CHEAT_ESCAPE, 'caught cheating');
+    giveForfeit(g, 'W', POOL.cheatCaught(g, cheats));
     addBank(g, 'P', WC.REMOTE.CHEAT * cheats, 'caught a cheat');
     endUntil(g, 'P', 'cashin');
   } else {
     log(g, 'RAID! The Stash was honest.');
     g.discard.unshift(...revealed.map(s => s.card));
-    const got = draw(g, 'P', revealed.length);
+    const got = draw(g, 'P', WC.RAID_HONEST_DRAW);
     log(g, `The Planner draws ${got.length}.`);
-    giveForfeit(g, 'P', { kind: 'edge', text: 'Edge once (Foresight hidden until you finish)', hidesForesight: true });
+    giveForfeit(g, 'P', POOL.honestRaid(g));
     addBank(g, 'W', WC.REMOTE.HONEST_RAID, 'honest Stash raided');
   }
   checkAlarms(g);
@@ -420,7 +493,7 @@ function plannerOrder(g, order, index) {
   if (order === 'lock') {
     g.lockTurns = 2;
     log(g, 'ORDER: Lock — the Wildcard must play by the rules for his next 2 turns.');
-    giveForfeit(g, 'W', { kind: 'stroke', text: 'Stroke until the Lock ends', until: 'lock' });
+    giveForfeit(g, 'W', POOL.until(g, 'lock', 'the Lock ends'));
   } else if (order === 'recapture') {
     log(g, 'ORDER: Recapture.');
     addEscape(g, -2, 'Recapture');
@@ -448,13 +521,13 @@ function resolveChaos(g, card) {
     log(g, "The Planner's Foresight is shuffled back into his deck.");
     addBank(g, 'W', WC.REMOTE.SCRAMBLE, 'Scramble');
   } else if (v === 'pin') {
-    giveForfeit(g, 'P', { kind: 'stroke', text: `Stroke until you play a ${g.color} card`, until: 'pin' });
+    giveForfeit(g, 'P', POOL.until(g, 'pin', `you play a ${g.color} card`));
   } else if (v === 'dare') {
     const loser = g.rng() < 0.5 ? 'P' : 'W';
     log(g, `Dare! The coin says ${NAME[loser]} loses.`);
     const got = draw(g, loser, 3);
     log(g, `${NAME[loser]} draws ${got.length}.`);
-    giveForfeit(g, loser, { kind: 'edge', text: 'Edge once (lost the Dare)' });
+    giveForfeit(g, loser, POOL.dare(g));
   }
 }
 
@@ -485,10 +558,16 @@ function wildcardBreak(g, cardId, color) {
   if (card.kind === 'chaos' || card.kind === 'wild') return "That card is playable — no need to break the rules.";
   if (matches(g, card)) return "That card is playable — no need to break the rules.";
   takeFromHand(g, 'W', cardId);
+  const before = { color: g.color, value: g.value };
   placeOnDiscard(g, card);
   log(g, `The Wildcard BREAKS THE RULES with ${cardName(card)}.`);
   addEscape(g, 1, 'broke the rules');
   addBank(g, 'P', WC.REMOTE.BREAK, 'the Wildcard broke the rules');
+  // Caught red-handed: a break is Escape progress, not a free discard.
+  const got = draw(g, 'W', WC.BREAK_DRAW);
+  if (got.length) log(g, `The Wildcard draws ${got.length} for breaking the rules.`);
+  // Opening: the Planner's next play may match the broken card or what it covered.
+  g.opening = before;
   if (afterPlay(g, 'W')) return null;
   endTurn(g);
   return null;
@@ -506,6 +585,8 @@ function wildcardStash(g, cardId) {
   const honest = card.kind === 'wild' || card.color === tag;
   g.stash.push({ card, tag, honest });
   log(g, `The Wildcard stashes a card face down (tag: ${tag}). Stash ${g.stash.length}/${WC.STASH_SIZE}.`);
+  const got = draw(g, 'W', WC.STASH_DRAW);
+  if (got.length) log(g, `The Wildcard draws ${got.length}.`);
   if (g.stash.length >= WC.STASH_SIZE) log(g, 'The Stash is full — it cashes in at the start of his next turn.');
   endTurn(g);
   return null;
@@ -529,30 +610,41 @@ function forfeitDone(g, who, id) {
   return null;
 }
 
-function donTake(g, who, id) {
+// Double or Nothing covers a whole combo: every part offered in the same group.
+function offeredGroup(g, who, id) {
   const f = g.forfeits.find(x => x.id === id && x.who === who && x.status === 'offer');
-  if (!f) return 'No forfeit to take.';
-  f.status = 'active';
-  log(g, `The Wildcard takes it: ${f.text}.`);
+  return f ? g.forfeits.filter(x => x.who === who && x.status === 'offer' && x.group === f.group) : [];
+}
+
+function donTake(g, who, id) {
+  const parts = offeredGroup(g, who, id);
+  if (!parts.length) return 'No forfeit to take.';
+  for (const f of parts) activateForfeit(g, f);
+  log(g, `The Wildcard takes it: ${parts.map(f => f.text).join(' + ')}.`);
   return null;
 }
 
 function donFlip(g, who, id) {
-  const f = g.forfeits.find(x => x.id === id && x.who === who && x.status === 'offer');
-  if (!f) return 'No forfeit to flip for.';
+  const parts = offeredGroup(g, who, id);
+  if (!parts.length) return 'No forfeit to flip for.';
+  const desc = parts.map(f => f.text).join(' + ');
   if (g.rng() < 0.5) {
-    g.forfeits = g.forfeits.filter(x => x !== f);
-    log(g, `Double or Nothing: HEADS — the Wildcard skips "${f.text}".`);
+    g.forfeits = g.forfeits.filter(x => !parts.includes(x));
+    log(g, `Double or Nothing: HEADS — the Wildcard skips "${desc}".`);
   } else {
-    f.status = 'active';
-    if (f.kind === 'edge') {
-      f.count *= 2;
-      log(g, `Double or Nothing: TAILS — "${f.text}" doubled to ×${f.count}.`);
-    } else {
-      // An "until" forfeit can't literally run twice, so the second helping is an edge.
-      g.forfeits.push({ id: g.nextForfeitId++, who: 'W', kind: 'edge', count: 1, text: 'Edge once (Double or Nothing: tails)', until: null, status: 'active', hidesForesight: false });
-      log(g, `Double or Nothing: TAILS — "${f.text}" stands, plus an edge.`);
+    // Tails: edges double, timed parts run twice as long. An "until" can't literally run
+    // twice, so if nothing in the combo could be doubled, the second helping is an edge.
+    let doubled = false;
+    for (const f of parts) {
+      if (f.kind === 'edge') { f.count *= 2; doubled = true; }
+      else if (f.secs) { f.secs *= 2; f.text = timedText(f); doubled = true; }
+      activateForfeit(g, f);
     }
+    if (!doubled) {
+      const extra = { id: g.nextForfeitId++, group: parts[0].group, who: 'W', kind: 'edge', count: 1, text: 'Edge once (Double or Nothing: tails)', until: null, secs: 0, level: null, endsAt: 0, status: 'active', hidesForesight: false };
+      g.forfeits.push(extra);
+    }
+    log(g, `Double or Nothing: TAILS — "${desc}" ${doubled ? 'doubled' : 'stands, plus an edge'}.`);
     if (!g.over) addBank(g, 'P', WC.REMOTE.DON_TAILS, 'Double or Nothing tails');
   }
   return null;
@@ -596,10 +688,9 @@ const roll = (g, sides) => 1 + Math.floor(g.rng() * sides);
 
 function finish(g, winner, how) {
   if (g.over) return;
-  clearTimeout(g.turnTimer); g.turnTimer = null;
-  g.turnEndsAt = 0;
   g.plannerDrawn = null;
-  // "Until" forfeits end with the game; edges still owed carry over to the end screen.
+  // "Until" forfeits end with the game; edges still owed carry over to the end screen, and
+  // timed ones run out on their own (an undecided offer starts when he decides).
   g.forfeits = g.forfeits.filter(f => !f.until);
   const lines = [];
   g.over = { winner, how, lines };
@@ -695,12 +786,11 @@ export function wcView(g, who) {
     roles: g.roles,
     turn: g.over ? null : g.turn,
     turnNo: g.turnNo,
-    turnEndsInMs: g.over ? 0 : Math.max(0, g.turnEndsAt - t),
     color: g.color,
     value: g.value,
     top: g.discard[g.discard.length - 1],
     escape: g.escape,
-    rules: { escapeTarget: WC.ESCAPE_TARGET, stashSize: WC.STASH_SIZE, alarmEscape: WC.ALARM_ESCAPE, alarmHand: WC.ALARM_HAND, minSpend: WC.MIN_SPEND, turnMs: WC.TURN_MS },
+    rules: { escapeTarget: WC.ESCAPE_TARGET, stashSize: WC.STASH_SIZE, getawayMin: WC.GETAWAY_MIN, alarmEscape: WC.ALARM_ESCAPE, alarmHand: WC.ALARM_HAND, minSpend: WC.MIN_SPEND },
     handCounts: { P: g.hands.P.length, W: g.hands.W.length },
     deckCounts: { P: g.decks.P.length, W: g.decks.W.length },
     myHand: who ? g.hands[who] : [],
@@ -716,10 +806,11 @@ export function wcView(g, who) {
     orders: g.orders,
     orderUsedThisTurn: g.orderUsedThisTurn,
     lockTurns: g.lockTurns,
+    opening: g.opening,
     plannerDrawn: who === 'P' ? g.plannerDrawn : (g.plannerDrawn ? true : null),
     bank: g.bank,
     spend: { P: spendView(g.spend.P), W: spendView(g.spend.W) },
-    forfeits: g.forfeits.map(f => ({ id: f.id, who: f.who, kind: f.kind, count: f.count, text: f.text, until: f.until, status: f.status, hidesForesight: f.hidesForesight })),
+    forfeits: g.forfeits.map(f => ({ id: f.id, group: f.group, who: f.who, kind: f.kind, count: f.count, text: f.text, until: f.until, secs: f.secs, level: f.level, endsInMs: f.endsAt ? Math.max(0, f.endsAt - t) : null, status: f.status, hidesForesight: f.hidesForesight })),
     log: g.log.slice(-14).map(l => l.text),
     lastRaid: g.lastRaid,
     over: g.over,

@@ -244,6 +244,10 @@ export function createGameState(seed, rng, nameA, nameB, nameC) {
     deck,
     cardsById: Object.fromEntries(allCards.map(c => [c._id, c])),
     discard: [],
+    // Cards a player discarded by choice. They join the discard pile when the next turn
+    // is revealed (resolveDestinations), the same moment on every client, however late
+    // another client received the discard.
+    pendingDiscard: [],
     battleState: null,
     wizardSpellOrder,
     wizardSpellIdx: 0,
@@ -400,6 +404,7 @@ export function planWizardMove(gs, rng) {
 // passing it for a 2-player game is a no-op, so 2-player callers are unaffected.
 export function resolveDestinations(gs, destA, destB, destC) {
   const keys = playerKeys(gs);
+  if (gs.pendingDiscard?.length) { gs.discard.push(...gs.pendingDiscard); gs.pendingDiscard = []; }
   const dests = { A: destA, B: destB, C: destC };
 
   keys.forEach(key => {
@@ -544,11 +549,11 @@ export function addCardToPlayer(player, card) {
   return { action: 'added' };
 }
 
-// Make another player's hand match what their own client says it is (they made a
-// choice we can't see: what to drop when full, a manual discard, a spell played).
-// Anything that left the hand goes to the discard pile, following the same rules as
-// the owner's own client: lost armour is burnt in armour-burn mode, while a skipped
-// new card (pendingCard) is always just discarded.
+// Make another player's hand match what their own client says it is after picking up
+// a card (they chose what to drop when full). Anything that left the hand goes to the
+// discard pile, following the same rules as the owner's own client: lost armour is
+// burnt in armour-burn mode, while a skipped new card (pendingCard) is always just
+// discarded.
 export function applyInventorySync(gs, key, invIds, spellIds, pendingCard) {
   const p = gs.players[key];
   if (!p) return;
@@ -563,11 +568,28 @@ export function applyInventorySync(gs, key, invIds, spellIds, pendingCard) {
   if (Array.isArray(spellIds)) p.spells = spellIds.map(id => gs.cardsById[id]).filter(Boolean);
 }
 
-export function discardFromInventory(gs, playerKey, cardIdx) {
+// Another player discarded cards by choice (dropIds) and/or played held spells
+// (playedIds). Discards wait in pendingDiscard, exactly as on the owner's client
+// (discardFromInventory with deferred); played spells leave the game.
+export function applyHandRemoval(gs, key, dropIds, playedIds) {
+  const p = gs.players[key];
+  if (!p) return;
+  dropIds.forEach(id => {
+    const idx = p.inventory.findIndex(c => c._id === id);
+    if (idx >= 0) discardFromInventory(gs, key, idx, true);
+  });
+  playedIds.forEach(id => {
+    const idx = p.spells.findIndex(c => c._id === id);
+    if (idx >= 0) p.spells.splice(idx, 1);
+  });
+}
+
+// deferred: a discard by choice, held in pendingDiscard until the next turn reveal.
+export function discardFromInventory(gs, playerKey, cardIdx, deferred = false) {
   const player = gs.players[playerKey];
   if (cardIdx < 0 || cardIdx >= player.inventory.length) return null;
   const [removed] = player.inventory.splice(cardIdx, 1);
-  if (!gs.armourBurnsMode || removed.type !== 'armour') gs.discard.push(removed);
+  if (!gs.armourBurnsMode || removed.type !== 'armour') (deferred ? (gs.pendingDiscard ??= []) : gs.discard).push(removed);
   return removed;
 }
 
