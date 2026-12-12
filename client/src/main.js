@@ -275,6 +275,9 @@ socket.addEventListener('begin', (ev) => {
   state.lcReward = ev.detail.lcReward || 'full';
   state.bsGridSize = ev.detail.bsGridSize || 'standard';
   state.bsVibeMultiplier = ev.detail.bsVibeMultiplier ?? 1.5;
+  state.bsTurns = ev.detail.bsTurns === 'salvo' ? 'salvo' : 'classic';
+  state.bsMines = !!ev.detail.bsMines;
+  state.bsRoulette = !!ev.detail.bsRoulette;
   if (ev.detail.gameType === 'uno') state.gameRounds = ev.detail.unoRounds || ev.detail.rounds || 5;
   state.unoSpecialPacks = ev.detail.unoSpecialPacks || [];
   state.wcPlanner = ev.detail.wcPlanner === 'guest' ? 'guest' : 'host';

@@ -4,6 +4,8 @@ import { navigate } from '../main.js';
 import { MSG } from '../shared/messages.js';
 import * as haptics from '../haptics.js';
 import { initVibeModeBar } from '../vibeModeBar.js';
+import { rollMineEffect } from '../game/battleshipsMines.js';
+import { createRouletteDealer } from '../game/battleshipsRoulette.js';
 
 const SHIPS_STANDARD = [
   { id: 'carrier',     name: 'Carrier',       size: 5 },
@@ -24,6 +26,7 @@ const SHIPS_LARGE = [
   { id: 'patrol',      name: 'Patrol Boat',   size: 2 },
 ];
 const COLS_ALL = 'ABCDEFGHIJKLMN';
+const ROULETTE_EDGE_WEIGHT = 5;   // tuned by simulation: ~1 mine edge per game (standard grid)
 const POWERUPS_DEF = [
   { id: 'torpedo', name: 'Torpedo',      icon: '🚀', desc: '3-in-a-line shot' },
   { id: 'depth',   name: 'Depth Charge', icon: '💣', desc: '+ cross pattern'  },
@@ -38,6 +41,12 @@ export function renderBattleships(root) {
   const SHIPS    = state.bsGridSize === 'large' ? SHIPS_LARGE : SHIPS_STANDARD;
   const MULT     = state.bsVibeMultiplier ?? 1.5;
   const isLarge  = G === 14;
+  const SALVO    = state.bsTurns === 'salvo';          // shots per turn = your ships afloat
+  const ROULETTE = !!state.bsRoulette;
+  // Forfeit Roulette: one extra mine per board and edges more likely — ~1 mine edge a game.
+  const MINE_COUNT = state.bsMines ? (isLarge ? 3 : 2) + (ROULETTE ? 1 : 0) : 0;
+  const MINE_EDGE_WEIGHT = ROULETTE ? ROULETTE_EDGE_WEIGHT : undefined;
+  const SEED     = (state.seed ?? 1) >>> 0;
 
   function nameFor(r) {
     return r === 'host' ? (state.hostName || 'Host') : (state.guestName || 'Guest');
@@ -45,9 +54,10 @@ export function renderBattleships(root) {
 
   // ── State ─────────────────────────────────────────────────────────────────
   const myGrid   = Array.from({length: G}, () => Array(G).fill(null));
-  const myDamage = Array.from({length: G}, () => Array(G).fill(null)); // 'hit'|'miss'|null
-  const oppShots = Array.from({length: G}, () => Array(G).fill(null)); // 'hit'|'miss'|'pending'|null
-  const sonarMap = Array.from({length: G}, () => Array(G).fill(null)); // 'ship'|'clear'|null (sonar reveals)
+  const myDamage = Array.from({length: G}, () => Array(G).fill(null)); // 'hit'|'miss'|'mine'|null
+  const oppShots = Array.from({length: G}, () => Array(G).fill(null)); // 'hit'|'miss'|'mine'|'pending'|null
+  const sonarMap = Array.from({length: G}, () => Array(G).fill(null)); // 'ship'|'clear'|'mine'|null (sonar reveals)
+  const myMines  = Array.from({length: G}, () => Array(G).fill(false));
   const placed   = {};
   const shipHp   = {};  // mine
   const oppHp    = {};  // opp
@@ -68,12 +78,37 @@ export function renderBattleships(root) {
   let activePu   = null;  // 'torpedo'|'depth'|'sonar'|null
   let puOrient   = 'h';
 
-  // Miss streak — resets on hit, increments on miss
-  let myMissStreak = 0;
+  // Bank: each of your misses and each hit you take adds to your own bank. When one of
+  // your ships sinks, the whole bank pays out as one vibe, scaled by the ship's size,
+  // and the player who sank it controls intensity/pattern while it runs. Both clients
+  // see every shot result, so each tracks both banks identically — no extra messages.
+  // Salvo means many more shots per turn, so misses bank half as much there.
+  const MISS_DEP = (SALVO ? 1 : 2) * MULT;   // Classic: Low 3s · Medium 4s · High 6s
+  const HIT_DEP  = 6 * MULT;   // Low 9s · Medium 12s · High 18s
+  let myBank = 0, oppBank = 0;
+  let myPayoutSec = 0, oppPayoutSec = 0;              // running payouts (local countdowns)
+  let myPayoutIntensity = 0.8, myPayoutPattern = 'steady'; // set on me by the opponent
+  let ctrlIntensity = 0.8, ctrlPattern = 'steady';         // what I'm setting on them
+  let vibeInterval = null;
+  let statusSeq    = 0;
 
-  // Opponent vibe tracking (locally approximated — +15s per hit we land)
-  let oppVibeSeconds = 0;
-  let vibeInterval   = null;
+  // Salvo: shots left in the current turn (whoever's turn it is)
+  let myShotsLeft = 0, oppShotsLeft = 0;
+
+  // Mines
+  let myMinesBlown = 0, oppMinesBlown = 0;  // mines each side has SET OFF (as shooter) — seeds the effect roll
+  let pause = null;          // { shooter: 'me'|'opp', effect } while an edge/forfeit blocks the game
+  let myEdging = false, oppEdging = false;
+  const strokes = { me: null, opp: null };  // { until, text } — "stroke until…" in force
+
+  // Forfeit Roulette: one end-of-game forfeit always showing (level 2/3 for the loser, or a
+  // rare twist the winner pays). Each non-final sink lets the sinker keep it or swap to one
+  // offer. Cards come from a seeded dealer, so both clients deal identically — only the
+  // keep/swap choice crosses the network.
+  const dealer      = ROULETTE ? createRouletteDealer(SEED) : null;
+  let rCard         = dealer ? dealer.draw(0) : null;
+  let rPick         = null;    // { chooser: 'me'|'opp', offer } — sinker deciding keep/swap
+  const rNotes      = [];      // { html, until } — recent keep/swap notes
 
   // ── Root scaffold ──────────────────────────────────────────────────────────
   root.innerHTML = `
@@ -83,6 +118,7 @@ export function renderBattleships(root) {
         <div class="bs-title" id="bs-title">Battleships — Place Your Fleet</div>
         <button id="bs-vibe-btn" class="ghost" style="font-size:13px;padding:6px 12px;">${haptics.isConnected() ? '📳' : 'Connect Vibe'}</button>
       </div>
+      <div id="bs-roulette" class="bs-roulette" style="display:none"></div>
       <div id="bs-content" class="bs-content"></div>
     </div>`;
 
@@ -103,26 +139,31 @@ export function renderBattleships(root) {
         if (mode === 'place') {
           const sid = myGrid[r][c];
           if (sid) cls += ` bs-ship-${sid}`;
+          else if (myMines[r][c]) cls += ' bs-mine';
           if (previewCells.some(p => p.r === r && p.c === c)) cls += ' bs-preview';
         } else if (mode === 'my') {
           const sid = myGrid[r][c];
           const dmg = myDamage[r][c];
           if (dmg === 'hit')        cls += ' bs-hit';
           else if (dmg === 'miss')  cls += ' bs-miss-splash';
+          else if (dmg === 'mine')  cls += ' bs-mine-blown';
           else if (sid)             cls += ` bs-ship-${sid}`;
+          else if (myMines[r][c])   cls += ' bs-mine';
         } else { // opp
           const shot   = oppShots[r][c];
           const sonar  = sonarMap[r][c];
           if (shot === 'hit')           cls += ' bs-hit';
           else if (shot === 'miss')     cls += ' bs-miss';
+          else if (shot === 'mine')     cls += ' bs-mine-blown';
           else if (shot === 'pending')  cls += ' bs-pending';
           else if (sonar === 'ship')    cls += ' bs-sonar-ship';
+          else if (sonar === 'mine')    cls += ' bs-sonar-mine';
           else if (sonar === 'clear')   cls += ' bs-sonar-clear';
-          else if (isMyTurn && !gameOver && activePu !== 'sonar') {
+          else if (canFire() && activePu !== 'sonar') {
             const puCells = activePu ? getPuCells(activePu, r, c, puOrient) : null;
             if (puCells) cls += ' bs-pu-preview';
             else cls += ' bs-target';
-          } else if (isMyTurn && !gameOver && activePu === 'sonar') {
+          } else if (canFire() && activePu === 'sonar') {
             cls += ' bs-target';
           }
         }
@@ -154,7 +195,7 @@ export function renderBattleships(root) {
 
   // ── PLACEMENT PHASE ───────────────────────────────────────────────────────
   function renderPlacement() {
-    const allPlaced = SHIPS.every(s => s.id in placed);
+    const allPlaced = fleetComplete();
     contentEl.innerHTML = `
       <div class="bs-placement">
         <div class="bs-ship-list">
@@ -164,6 +205,11 @@ export function renderBattleships(root) {
               <div class="bs-ship-preview">${Array(s.size).fill(`<div class="bs-sp-cell bs-ship-${s.id}"></div>`).join('')}</div>
               <span class="bs-ship-name">${s.name} (${s.size})</span>
             </div>`).join('')}
+          ${MINE_COUNT ? `
+            <div class="bs-ship-item${countMines() === MINE_COUNT ? ' bs-placed' : ''}${selectedId === MINES_ID ? ' bs-selected' : ''}" data-ship="${MINES_ID}">
+              <div class="bs-ship-preview"><div class="bs-sp-cell bs-mine"></div></div>
+              <span class="bs-ship-name">Mines (${countMines()}/${MINE_COUNT}) — click open water</span>
+            </div>` : ''}
           <div class="bs-orient-hint">
             <span class="bs-orient-key">R</span> / right-click to rotate
             — <span id="bs-orient-label">${orient === 'h' ? '→ Horizontal' : '↓ Vertical'}</span>
@@ -173,8 +219,9 @@ export function renderBattleships(root) {
           <div class="bs-grid-label">Your Grid</div>
           <div class="bs-grid-outer${isLarge ? ' bs-large' : ''}" id="bs-place-grid">${buildGridHTML('place')}</div>
           <div class="bs-place-actions">
+            <button id="bs-rotate-btn" class="ghost" ${myReadySent ? 'disabled' : ''}>⟳ Rotate</button>
             <button id="bs-random-btn" class="ghost" ${myReadySent ? 'disabled' : ''}>🎲 Random</button>
-            <button id="bs-clear-btn" class="ghost" ${!Object.keys(placed).length || myReadySent ? 'disabled' : ''}>✕ Clear</button>
+            <button id="bs-clear-btn" class="ghost" ${(!Object.keys(placed).length && !countMines()) || myReadySent ? 'disabled' : ''}>✕ Clear</button>
             <button id="bs-ready-btn" ${allPlaced && !myReadySent ? '' : 'disabled'} style="flex:1;">
               ${myReadySent ? 'Waiting for opponent…' : 'Ready!'}
             </button>
@@ -184,7 +231,28 @@ export function renderBattleships(root) {
     attachPlacementEvents();
   }
 
+  const MINES_ID = '__mines';
+  function countMines() { let n = 0; myMines.forEach(row => row.forEach(m => { if (m) n++; })); return n; }
+  function clearMines() { myMines.forEach(row => row.fill(false)); }
+  function fleetComplete() { return SHIPS.every(s => s.id in placed) && countMines() === MINE_COUNT; }
+
   function randomPlacement() {
+    // Retry the whole fleet if a ship couldn't fit — otherwise Ready stays disabled silently.
+    clearMines();
+    for (let tries = 0; tries < 50; tries++) {
+      tryRandomPlacement();
+      if (SHIPS.every(s => s.id in placed)) break;
+    }
+    // Mines on random open water
+    const open = [];
+    for (let r = 0; r < G; r++) for (let c = 0; c < G; c++) if (myGrid[r][c] === null) open.push({r, c});
+    for (let i = 0; i < MINE_COUNT && open.length; i++) {
+      const [p] = open.splice(Math.floor(Math.random() * open.length), 1);
+      myMines[p.r][p.c] = true;
+    }
+  }
+
+  function tryRandomPlacement() {
     SHIPS.forEach(s => {
       if (placed[s.id]) {
         placed[s.id].cells.forEach(({r, c}) => { myGrid[r][c] = null; });
@@ -229,6 +297,15 @@ export function renderBattleships(root) {
     const readyBtn = contentEl.querySelector('#bs-ready-btn');
     const randomBtn = contentEl.querySelector('#bs-random-btn');
     const clearBtn  = contentEl.querySelector('#bs-clear-btn');
+    const rotateBtn = contentEl.querySelector('#bs-rotate-btn');
+
+    // Touch devices have no R key or right-click
+    rotateBtn?.addEventListener('click', () => {
+      if (myReadySent) return;
+      toggleOrient();
+      previewCells = [];
+      refreshPreview(gridEl);
+    });
 
     randomBtn?.addEventListener('click', () => {
       if (myReadySent) return;
@@ -240,6 +317,7 @@ export function renderBattleships(root) {
 
     clearBtn?.addEventListener('click', () => {
       if (myReadySent) return;
+      clearMines();
       SHIPS.forEach(s => {
         if (placed[s.id]) {
           placed[s.id].cells.forEach(({r, c}) => { myGrid[r][c] = null; });
@@ -255,6 +333,11 @@ export function renderBattleships(root) {
       const item = e.target.closest('[data-ship]');
       if (!item || myReadySent) return;
       const id = item.dataset.ship;
+      if (id === MINES_ID) {
+        selectedId = selectedId === MINES_ID ? null : MINES_ID;
+        renderPlacement();
+        return;
+      }
       if (id in placed) {
         placed[id].cells.forEach(({r, c}) => { myGrid[r][c] = null; });
         delete placed[id];
@@ -279,8 +362,16 @@ export function renderBattleships(root) {
       const cell = e.target.closest('[data-r]');
       if (!cell) return;
       const r = +cell.dataset.r, c = +cell.dataset.c;
+      if (selectedId === MINES_ID) {
+        if (myMines[r][c]) myMines[r][c] = false;
+        else if (myGrid[r][c] === null && countMines() < MINE_COUNT) myMines[r][c] = true;
+        if (countMines() === MINE_COUNT) selectedId = null;
+        renderPlacement();
+        return;
+      }
       const cells = getPlacementCells(r, c, selectedId, orient);
       if (!cells) return;
+      if (cells.some(p => myMines[p.r][p.c])) return;
       if (placed[selectedId]) {
         placed[selectedId].cells.forEach(({r, c}) => { myGrid[r][c] = null; });
         delete placed[selectedId];
@@ -300,7 +391,7 @@ export function renderBattleships(root) {
 
     if (readyBtn && !myReadySent) {
       readyBtn.addEventListener('click', () => {
-        if (!SHIPS.every(s => s.id in placed)) return;
+        if (!fleetComplete()) return;
         myReadySent = true;
         socket.send({ type: MSG.BS_READY });
         readyBtn.disabled = true;
@@ -326,13 +417,37 @@ export function renderBattleships(root) {
   // ── BATTLE PHASE ──────────────────────────────────────────────────────────
   function renderBattle() {
     phase = 'battle';
-    titleEl.textContent = `Battleships — vs ${nameFor(oppRole)}`;
+    titleEl.textContent = `Battleships — vs ${nameFor(oppRole)}${SALVO ? ' · Salvo' : ''}${ROULETTE ? ' · Forfeit Roulette' : ''}`;
+    const oppName = escHtml(nameFor(oppRole));
 
     contentEl.innerHTML = `
       <div class="bs-battle">
         <div class="bs-status-bar">
-          <span id="bs-status">${isMyTurn ? '🎯 Your turn' : `⏳ ${nameFor(oppRole)}'s turn…`}</span>
+          <span id="bs-status">${isMyTurn ? myTurnStatus() : `⏳ ${oppName}'s turn…`}</span>
           <span class="bs-sink-count" id="bs-sinks">${sinkText()}</span>
+        </div>
+        <div class="bs-bank-row">
+          <span class="bs-bank" title="Your misses and hits you take add here. Pays out to you when one of your ships sinks.">🏦 Your bank <b id="bs-my-bank">0s</b></span>
+          <span class="bs-bank bs-bank-opp" title="Pays out to ${oppName} when you sink one of their ships — you control it.">${oppName}'s bank <b id="bs-opp-bank">0s</b></span>
+        </div>
+        <div class="bs-mine-box" id="bs-mine-box" style="display:none"></div>
+        <div class="bs-strokes" id="bs-strokes" style="display:none"></div>
+        <div class="bs-payout-me" id="bs-payout-me" style="display:none"></div>
+        <div class="bs-vibe-ctrl-panel bs-payout-ctrl" id="bs-payout-ctrl" style="display:none">
+          <div class="bs-vibe-ctrl-title" id="bs-ctrl-title"></div>
+          <div class="forfeit-slider-row" style="margin:10px 0 8px;">
+            <span>Intensity</span>
+            <input type="range" id="bs-pay-intensity" min="0" max="100" value="80" style="flex:1;margin:0 12px;">
+            <span id="bs-pay-pct">80%</span>
+          </div>
+          <div class="bs-pattern-row">
+            <span>Pattern:</span>
+            <div class="mm-rounds-btns" id="bs-pay-patterns">
+              <button class="mm-rounds-btn" data-pat="steady">Steady</button>
+              <button class="mm-rounds-btn" data-pat="wave">Wave</button>
+              <button class="mm-rounds-btn" data-pat="pulse">Pulse</button>
+            </div>
+          </div>
         </div>
         <div class="bs-grids">
           <div class="bs-grid-section">
@@ -344,43 +459,445 @@ export function renderBattleships(root) {
           </div>
           <div class="bs-grid-section">
             <div class="bs-grid-meta">
-              <span class="bs-grid-label">${nameFor(oppRole)}'s Waters</span>
+              <span class="bs-grid-label">${oppName}'s Waters</span>
               <span class="bs-vibe-badge bs-vibe-badge-opp" id="bs-opp-vibe" style="display:none">📳 <span id="bs-opp-vibe-sec">0</span>s</span>
             </div>
             <div class="bs-grid-outer${isLarge ? ' bs-large' : ''}" id="bs-opp-grid">${buildGridHTML('opp')}</div>
             <div class="bs-pu-bar" id="bs-pu-bar"></div>
           </div>
         </div>
-        <div class="bs-streak" id="bs-streak" style="display:none"></div>
       </div>`;
 
     renderPuBar();
-    attachBattleEvents();
+    attachBattleEvents();   // once — the grid element persists, only its cells are redrawn
+    attachPayoutEvents();
+    updateBankUI();
+    renderRoulette();
     startVibeInterval();
   }
 
   function startVibeInterval() {
     if (vibeInterval) clearInterval(vibeInterval);
     vibeInterval = setInterval(() => {
-      if (oppVibeSeconds > 0) oppVibeSeconds = Math.max(0, oppVibeSeconds - 1);
-      updateVibeBadges();
+      if (myPayoutSec  > 0) myPayoutSec--;
+      if (oppPayoutSec > 0) oppPayoutSec--;
+      if (mineNotice && Date.now() > mineNotice.until) { mineNotice = null; renderMineBox(); }
+      if (rNotes.length && rNotes[0].until < Date.now()) renderRoulette();
+      updateBankUI();
     }, 1000);
   }
 
-  function updateVibeBadges() {
-    const myVibeSec = Math.ceil(haptics.getForfeitSeconds());
-    const myBadge   = contentEl.querySelector('#bs-my-vibe');
-    const mySecEl   = contentEl.querySelector('#bs-my-vibe-sec');
-    if (myBadge) {
-      myBadge.style.display = myVibeSec > 0 ? '' : 'none';
-      if (mySecEl) mySecEl.textContent = myVibeSec;
+  function fmtSec(s) {
+    s = Math.max(0, Math.round(s));
+    return s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `${s}s`;
+  }
+
+  // ── Turns ─────────────────────────────────────────────────────────────────
+  function canFire() { return isMyTurn && !gameOver && !pause && !rPick; }
+  function afloat(hp) { return SHIPS.filter(s => hp[s.id] > 0).length; }
+  function shotsWord(n) { return `${n} shot${n === 1 ? '' : 's'} left`; }
+  function myTurnStatus() { return `🎯 Your turn — ${SALVO ? shotsWord(myShotsLeft) : 'click to fire'}`; }
+
+  function beginMyTurn() {
+    isMyTurn = true;
+    myShotsLeft = SALVO ? afloat(shipHp) : 0;
+    strokeEvent('opp', 'turnEnd');
+  }
+  function beginOppTurn() {
+    isMyTurn = false;
+    oppShotsLeft = SALVO ? afloat(oppHp) : 0;
+    strokeEvent('me', 'turnEnd');
+  }
+
+  // After my shot/volley resolves. Returns true if I keep firing.
+  //   Classic: a hit lets you fire again.  Salvo: one shot per ship afloat, hit or miss.
+  //   A mine always ends the turn.
+  function afterMyVolley(anyHit, mineHit) {
+    let keep;
+    if (mineHit) keep = false;
+    else if (SALVO) keep = --myShotsLeft > 0;
+    else keep = anyHit;
+    if (keep) isMyTurn = true; else beginOppTurn();
+    return keep;
+  }
+  // After their shot/volley at me resolves. Returns true if they keep firing.
+  function afterOppVolley(anyHit, mineHit) {
+    let keep;
+    if (mineHit) keep = false;
+    else if (SALVO) keep = --oppShotsLeft > 0;
+    else keep = anyHit;
+    if (!keep) beginMyTurn();
+    return keep;
+  }
+  function oppKeepsFiring() {
+    return SALVO ? `${nameFor(oppRole)} has ${shotsWord(oppShotsLeft)}…` : `${nameFor(oppRole)} fires again…`;
+  }
+
+  // ── Stroke-until ──────────────────────────────────────────────────────────
+  function strokeEvent(who, ev) {
+    if (strokes[who]?.until === ev) { strokes[who] = null; updateBankUI(); }
+  }
+
+  // ── Mines ─────────────────────────────────────────────────────────────────
+  let mineNotice = null;  // { html, until } — short-lived note for non-blocking effects
+
+  // shooter: 'me' | 'opp' — whoever fired into the mine
+  function triggerMine(shooter) {
+    const fx = rollMineEffect({
+      seed: SEED,
+      shooterRole: shooter === 'me' ? myRole : oppRole,
+      index: shooter === 'me' ? myMinesBlown++ : oppMinesBlown++,
+      shooterBank: shooter === 'me' ? myBank : oppBank,
+      bankOn: MULT > 0,
+      mult: MULT,
+      edgeWeight: MINE_EDGE_WEIGHT,
+    });
+    const opp = escHtml(nameFor(oppRole));
+    const who = shooter === 'me' ? 'You' : opp;
+
+    switch (fx.kind) {
+      case 'bank':
+        if (shooter === 'me') myBank += fx.secs; else oppBank += fx.secs;
+        break;
+      case 'detonate': {
+        if (shooter === 'me') { const sec = myBank; myBank = 0; startMyPayout(sec); }
+        else                  { const sec = oppBank; oppBank = 0; startOppPayout(sec); }
+        break;
+      }
+      case 'stroke':
+        strokes[shooter] = { until: fx.until, text: fx.text };
+        break;
+      case 'edge':
+      case 'forfeit':
+        pause = { shooter, fx };
+        if (fx.kind === 'edge') { if (shooter === 'me') startMyEdge(); else startOppEdge(); }
+        break;
     }
-    const oppBadge  = contentEl.querySelector('#bs-opp-vibe');
-    const oppSecEl  = contentEl.querySelector('#bs-opp-vibe-sec');
-    if (oppBadge) {
-      oppBadge.style.display = oppVibeSeconds > 0 ? '' : 'none';
-      if (oppSecEl) oppSecEl.textContent = oppVibeSeconds;
+
+    if (!pause) {
+      const line = fx.kind === 'stroke'
+        ? (shooter === 'me' ? escHtml(fx.text) : `${opp} must ${escHtml(fx.text.charAt(0).toLowerCase() + fx.text.slice(1))}`)
+        : fx.kind === 'bank'
+          ? (shooter === 'me' ? escHtml(fx.text) : `+${fx.secs}s on ${opp}'s bank.`)
+          : (shooter === 'me' ? 'Your whole bank pays out now!' : `${opp}'s bank pays out now — you're in control.`);
+      mineNotice = { html: `<b>💥 ${who} hit a mine!</b> ${line}`, until: Date.now() + 8000 };
     }
+    renderMineBox();
+    updateBankUI();
+    refreshBattleGrid('opp');
+    if (shooter === 'me') haptics.pulse(1, 400);
+  }
+
+  function renderMineBox() {
+    const el = contentEl.querySelector('#bs-mine-box');
+    if (!el) return;
+    const opp = escHtml(nameFor(oppRole));
+    if (pause) {
+      const { shooter, fx } = pause;
+      const edge = fx.kind === 'edge';
+      if (shooter === 'me') {
+        el.innerHTML = `
+          <div class="bs-mine-title">💥 You hit a mine!</div>
+          <div class="bs-mine-text">${edge ? `Edge now — ${opp} controls the vibe until you're done.` : escHtml(fx.text)}</div>
+          <button id="bs-mine-done">${edge ? 'Edged ✓' : 'Done ✓'}</button>`;
+        el.querySelector('#bs-mine-done').addEventListener('click', () => {
+          socket.send({ type: MSG.BS_MINE_DONE });
+          resolvePause();
+        }, { once: true });
+      } else {
+        el.innerHTML = `
+          <div class="bs-mine-title">💥 ${opp} hit your mine!</div>
+          <div class="bs-mine-text">${edge ? `They're edging — you control their vibe below.` : `Forfeit: ${escHtml(fx.text)}`}</div>
+          <div class="bs-mine-wait">Waiting for ${opp} to finish…</div>`;
+      }
+      el.style.display = '';
+    } else if (mineNotice) {
+      el.innerHTML = `<div class="bs-mine-text">${mineNotice.html}</div>`;
+      el.style.display = '';
+    } else {
+      el.style.display = 'none';
+    }
+  }
+
+  function resolvePause() {
+    if (!pause) return;
+    if (pause.fx.kind === 'edge') {
+      if (pause.shooter === 'me') endMyEdge(); else oppEdging = false;
+    }
+    pause = null;
+    renderMineBox();
+    updateBankUI();
+    refreshBattleGrid('opp');
+    if (isMyTurn && !gameOver) setStatus(myTurnStatus());
+  }
+
+  // Edge vibe runs on the same channel as payouts, so the controller's panel drives both.
+  function startMyEdge() {
+    myEdging = true;
+    if (haptics.getForfeitSeconds() > 0) {
+      haptics.addForfeitSeconds(3600);
+    } else {
+      myPayoutIntensity = 0.6;
+      myPayoutPattern   = 'steady';
+      haptics.setWaveVibeMode(false);
+      haptics.setForfeitIntensity(0.6);
+      haptics.startForfeitVibe(3600);
+    }
+  }
+  function endMyEdge() {
+    myEdging = false;
+    if (myPayoutSec > 0) haptics.startForfeitVibe(myPayoutSec); // back to the payout's own end
+    else haptics.stopAll();
+  }
+  function startOppEdge() {
+    if (oppPayoutSec <= 0) { ctrlIntensity = 0.6; ctrlPattern = 'steady'; syncPayoutCtrl(); }
+    oppEdging = true;
+  }
+
+  // ── Forfeit Roulette ──────────────────────────────────────────────────────
+  function whoName(who) { return who === 'me' ? 'You' : escHtml(nameFor(oppRole)); }
+
+  // 0 at the start → 1 when the leader is one ship from winning. Weights level 3 to the end.
+  function rProgress() {
+    const iSank    = SHIPS.filter(s => oppHp[s.id] === 0).length;
+    const theySank = SHIPS.filter(s => shipHp[s.id] === 0).length;
+    return Math.max(iSank, theySank) / Math.max(1, SHIPS.length - 1);
+  }
+
+  function rNote(html) {
+    rNotes.push({ html, until: Date.now() + 10000 });
+    while (rNotes.length > 3) rNotes.shift();
+  }
+
+  // One shot or volley has resolved. Both clients call this with the same numbers.
+  //   shooter: 'me' | 'opp' · sunk: ships sunk · allGone: game over
+  // The winning sink never offers a swap: whatever is showing then is what gets paid.
+  function rShot(shooter, { sunk = 0, allGone = false }) {
+    if (!ROULETTE) return;
+    if (sunk && !allGone && dealer) {
+      const offer = dealer.draw(rProgress());
+      if (offer) rPick = { chooser: shooter, offer };
+    }
+    renderRoulette();
+    if (rPick) refreshBattleGrid('opp');
+  }
+
+  function rApplyChoice(swap) {
+    if (!rPick) return;
+    const { chooser, offer } = rPick;
+    rPick = null;
+    if (swap) rCard = offer;
+    rNote(`🎰 ${whoName(chooser)} ${swap ? 'swapped' : 'kept'} the forfeit.`);
+    renderRoulette();
+    refreshBattleGrid('opp');
+    if (isMyTurn && !gameOver && !pause) setStatus(myTurnStatus());
+  }
+
+  function rTag(card) {
+    if (card.payer === 'winner') return '<span class="bs-rl-lvl bs-rl-twist">Twist · winner pays</span>';
+    return card.level === 3
+      ? '<span class="bs-rl-lvl bs-rl-stake">Level 3 · loser pays</span>'
+      : '<span class="bs-rl-lvl bs-rl-l2">Level 2 · loser pays</span>';
+  }
+
+  function renderRoulette() {
+    const el = root.querySelector('#bs-roulette');
+    if (!el) return;
+    if (!ROULETTE || !rCard || phase === 'result') { el.style.display = 'none'; return; }
+    const now = Date.now();
+    while (rNotes.length && rNotes[0].until < now) rNotes.shift();
+    const opp = escHtml(nameFor(oppRole));
+
+    const sub = rCard.payer === 'winner'
+      ? 'Twist — the <b>winner</b> does this when the game ends.'
+      : 'The <b>loser</b> does this when the game ends.';
+
+    let pick = '';
+    if (rPick) {
+      const offer = `<div class="bs-rl-offer">${rTag(rPick.offer)} ${escHtml(rPick.offer.text)}</div>`;
+      pick = rPick.chooser === 'me'
+        ? `<div class="bs-rl-pick">
+             <div class="bs-rl-pick-title">🎰 You sank a ship — keep the current forfeit, or swap to:</div>
+             ${offer}
+             <div class="bs-rl-pick-btns">
+               <button id="bs-rl-keep" class="ghost">Keep current</button>
+               <button id="bs-rl-swap">Swap</button>
+             </div>
+           </div>`
+        : `<div class="bs-rl-pick">
+             <div class="bs-rl-pick-title">🎰 ${opp} sank a ship and is choosing — keep the current forfeit, or swap to:</div>
+             ${offer}
+           </div>`;
+    }
+
+    el.innerHTML = `
+      <div class="bs-rl-head">🎰 Forfeit Roulette ${rTag(rCard)}</div>
+      <div class="bs-rl-text">${escHtml(rCard.text)}</div>
+      <div class="bs-rl-sub">${sub}</div>
+      ${pick}
+      ${rNotes.length ? `<div class="bs-rl-notes">${rNotes.map(n => `<div>${n.html}</div>`).join('')}</div>` : ''}
+      <div class="bs-rl-rule">Each sink lets the sinker keep it or swap it — except the winning sink.</div>`;
+    el.style.display = '';
+
+    const choose = (swap) => {
+      if (rPick?.chooser !== 'me') return;
+      socket.send({ type: MSG.BS_ROULETTE, swap });
+      rApplyChoice(swap);
+    };
+    el.querySelector('#bs-rl-keep')?.addEventListener('click', () => choose(false), { once: true });
+    el.querySelector('#bs-rl-swap')?.addEventListener('click', () => choose(true), { once: true });
+  }
+
+  // Result screen: the forfeit showing at the final sink, and who pays it.
+  function rResultHTML() {
+    if (!ROULETTE || !rCard) return '';
+    const iPay = (rCard.payer === 'winner') === iWon;
+    const payer = iPay ? 'You' : escHtml(nameFor(oppRole));
+    return `
+      <div class="bs-roulette bs-rl-final">
+        <div class="bs-rl-head">🎰 Forfeit Roulette ${rTag(rCard)}</div>
+        <div class="bs-rl-payer">${payer} ${iPay ? 'pay' : 'pays'}:</div>
+        <div class="bs-rl-text">${escHtml(rCard.text)}</div>
+      </div>`;
+  }
+
+  // ── Bank / payout UI ──────────────────────────────────────────────────────
+  function updateBankUI() {
+    const q = (sel) => contentEl.querySelector(sel);
+    const myBankEl = q('#bs-my-bank');
+    if (!myBankEl) return; // not in battle
+    const opp = nameFor(oppRole);
+    myBankEl.textContent = fmtSec(myBank);
+    q('#bs-opp-bank').textContent = fmtSec(oppBank);
+
+    q('#bs-my-vibe').style.display = myPayoutSec > 0 ? '' : 'none';
+    q('#bs-my-vibe-sec').textContent = Math.round(myPayoutSec);
+    q('#bs-opp-vibe').style.display = oppPayoutSec > 0 ? '' : 'none';
+    q('#bs-opp-vibe-sec').textContent = Math.round(oppPayoutSec);
+
+    const strokesEl = q('#bs-strokes');
+    const lines = [];
+    if (strokes.me)  lines.push(`✋ ${strokes.me.text}`);
+    if (strokes.opp) lines.push(`✋ ${opp}: ${strokes.opp.text}`);
+    strokesEl.style.display = lines.length && !gameOver ? '' : 'none';
+    strokesEl.textContent = lines.join('   ·   ');
+
+    const meEl = q('#bs-payout-me');
+    const level = `${Math.round(myPayoutIntensity * 100)}% ${myPayoutPattern}`;
+    if (myEdging && !gameOver) {
+      meEl.style.display = '';
+      meEl.textContent = `📳 Edging — ${opp} controls the vibe · ${level}`;
+    } else if (myPayoutSec > 0 && !gameOver) {
+      meEl.style.display = '';
+      meEl.textContent = `📳 Paying out ${fmtSec(myPayoutSec)} — ${opp} is in control · ${level}`;
+    } else {
+      meEl.style.display = 'none';
+    }
+
+    const ctrlEl = q('#bs-payout-ctrl');
+    if ((oppPayoutSec > 0 || oppEdging) && !gameOver) {
+      ctrlEl.style.display = '';
+      q('#bs-ctrl-title').textContent = oppEdging
+        ? `💣 ${opp} is edging — you control their vibe`
+        : `💥 Payout — you control ${opp}'s vibe · ${fmtSec(oppPayoutSec)} left`;
+    } else {
+      ctrlEl.style.display = 'none';
+    }
+  }
+
+  function oppVibeLive() { return oppPayoutSec > 0 || oppEdging; }
+
+  function syncPayoutCtrl() {
+    const slider = contentEl.querySelector('#bs-pay-intensity');
+    if (!slider) return;
+    slider.value = Math.round(ctrlIntensity * 100);
+    contentEl.querySelector('#bs-pay-pct').textContent = `${slider.value}%`;
+    contentEl.querySelectorAll('#bs-pay-patterns [data-pat]').forEach(b => {
+      b.classList.toggle('mm-rounds-selected', b.dataset.pat === ctrlPattern);
+      b.classList.toggle('ghost', b.dataset.pat !== ctrlPattern);
+    });
+  }
+
+  function attachPayoutEvents() {
+    const slider = contentEl.querySelector('#bs-pay-intensity');
+    const pats   = contentEl.querySelector('#bs-pay-patterns');
+    syncPayoutCtrl();
+    slider.addEventListener('input', () => {
+      ctrlIntensity = slider.value / 100;
+      contentEl.querySelector('#bs-pay-pct').textContent = `${slider.value}%`;
+      if (oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity, pattern: ctrlPattern });
+    });
+    pats.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pat]');
+      if (!btn) return;
+      ctrlPattern = btn.dataset.pat;
+      syncPayoutCtrl();
+      if (oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity, pattern: ctrlPattern });
+    });
+  }
+
+  // Bigger ships pay out more: Patrol/Destroyer ×1.0 … Dreadnought ×1.5
+  function payoutFor(bank, sunkIds) {
+    const size = Math.max(...sunkIds.map(id => SHIPS.find(s => s.id === id)?.size || 2));
+    return Math.round(bank * (1 + (size - 2) * 0.125));
+  }
+
+  // A small taste each time your bank grows — skipped while a payout or edge is running.
+  function depositPulse(level, ms) {
+    if (MULT > 0 && myPayoutSec <= 0 && !myEdging && !gameOver) haptics.pulse(level, ms);
+  }
+
+  function startMyPayout(sec) {
+    if (sec <= 0) return;
+    if (myPayoutSec <= 0 && !myEdging) {
+      // Fresh payout starts at the same 80% steady the controller's panel resets to
+      myPayoutIntensity = 0.8;
+      myPayoutPattern   = 'steady';
+      haptics.setWaveVibeMode(false);
+      haptics.setForfeitIntensity(0.8);
+      haptics.startForfeitVibe(sec);
+    } else {
+      haptics.addForfeitSeconds(sec);
+    }
+    myPayoutSec += sec;
+  }
+
+  function startOppPayout(sec) {
+    if (sec <= 0) return;
+    if (!oppVibeLive()) { ctrlIntensity = 0.8; ctrlPattern = 'steady'; syncPayoutCtrl(); }
+    oppPayoutSec += sec;
+  }
+
+  // One or more of MY ships just sank: my whole bank pays out to me.
+  function payOutMine(sunkIds) {
+    const sec = payoutFor(myBank, sunkIds);
+    myBank = 0;
+    startMyPayout(sec);
+    updateBankUI();
+    return sec;
+  }
+
+  // I just sank one or more of THEIR ships: their bank pays out, I'm in control.
+  function payOutTheirs(sunkIds) {
+    const sec = payoutFor(oppBank, sunkIds);
+    oppBank = 0;
+    startOppPayout(sec);
+    updateBankUI();
+    return sec;
+  }
+
+  // Opponent adjusting my running payout / mine edge
+  function applyPayoutCtrl(intensity, pattern) {
+    if (myPayoutSec <= 0 && !myEdging) return;
+    const p = ['steady', 'wave', 'pulse'].includes(pattern) ? pattern : 'steady';
+    if (p !== myPayoutPattern) {
+      myPayoutPattern = p;
+      haptics.setWaveVibeMode(false);           // resets the drive pattern so the next call applies
+      if (p !== 'steady') haptics.setDrivePattern(p);
+    }
+    myPayoutIntensity = intensity;
+    haptics.setForfeitIntensity(intensity);
+    updateBankUI();
   }
 
   function sinkText() {
@@ -392,10 +909,13 @@ export function renderBattleships(root) {
     if (!bar) return;
     bar.innerHTML = POWERUPS_DEF.map(p => `
       <button class="bs-pu-btn${activePu === p.id ? ' bs-pu-active' : ''}" data-pu="${p.id}"
-        ${myPu[p.id] === 0 ? 'disabled' : ''} title="${p.desc}">
+        ${myPu[p.id] === 0 ? 'disabled' : ''} title="${p.desc}${SALVO && p.id !== 'sonar' ? ' — uses 1 shot' : ''}">
         ${p.icon} ${p.name} <span class="bs-pu-count">${myPu[p.id]}</span>
         ${p.id === 'torpedo' ? `<span class="bs-pu-orient" id="bs-pu-orient">[${puOrient === 'h' ? '→' : '↓'}]</span>` : ''}
-      </button>`).join('');
+      </button>`).join('')
+      + (activePu === 'torpedo' ? `<button class="bs-pu-btn" id="bs-pu-rotate">⟳ Rotate</button>` : '');
+
+    bar.querySelector('#bs-pu-rotate')?.addEventListener('click', rotateTorpedo);
 
     bar.querySelectorAll('[data-pu]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -411,7 +931,7 @@ export function renderBattleships(root) {
               ? `🚀 Torpedo [${puOrient === 'h' ? '→' : '↓'}]: click target (R to rotate)`
               : '💣 Depth Charge: click center target');
         } else {
-          setStatus(isMyTurn ? '🎯 Your turn — click to fire' : `⏳ ${nameFor(oppRole)}'s turn…`);
+          setStatus(isMyTurn ? myTurnStatus() : `⏳ ${nameFor(oppRole)}'s turn…`);
         }
       });
     });
@@ -422,7 +942,7 @@ export function renderBattleships(root) {
     if (!oppGridEl) return;
 
     oppGridEl.addEventListener('click', (e) => {
-      if (!isMyTurn || gameOver) return;
+      if (!canFire()) return;
       const cell = e.target.closest('[data-r]');
       if (!cell) return;
       const r = +cell.dataset.r, c = +cell.dataset.c;
@@ -431,7 +951,7 @@ export function renderBattleships(root) {
         handlePowerupFire(r, c);
       } else {
         if (oppShots[r][c] !== null) return;
-        isMyTurn = false;
+        isMyTurn = false;   // one shot in flight at a time; the result hands the turn back
         oppShots[r][c] = 'pending';
         socket.send({ type: MSG.BS_SHOT, r, c });
         setStatus(`Fired at ${COLS[c]}${r + 1}…`);
@@ -441,12 +961,14 @@ export function renderBattleships(root) {
 
     oppGridEl.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      if (activePu === 'torpedo') {
-        puOrient = puOrient === 'h' ? 'v' : 'h';
-        renderPuBar();
-        setStatus(`🚀 Torpedo [${puOrient === 'h' ? '→' : '↓'}]: click target`);
-      }
+      if (activePu === 'torpedo') rotateTorpedo();
     });
+  }
+
+  function rotateTorpedo() {
+    puOrient = puOrient === 'h' ? 'v' : 'h';
+    renderPuBar();
+    setStatus(`🚀 Torpedo [${puOrient === 'h' ? '→' : '↓'}]: click target`);
   }
 
   function handlePowerupFire(r, c) {
@@ -454,10 +976,10 @@ export function renderBattleships(root) {
     if (pu === 'sonar') {
       myPu.sonar = 0;
       activePu = null;
+      isMyTurn = false;  // until the reply lands (sonar itself doesn't use the turn)
       socket.send({ type: MSG.BS_POWERUP_USE, puType: 'sonar', r, c, orient: 'h' });
       setStatus('📡 Sonar ping sent…');
       renderPuBar();
-      // Turn does NOT end for sonar
       return;
     }
 
@@ -481,29 +1003,27 @@ export function renderBattleships(root) {
     const el = contentEl.querySelector(which === 'opp' ? '#bs-opp-grid' : '#bs-my-grid');
     if (!el) return;
     el.innerHTML = buildGridHTML(which);
-    if (which === 'opp') attachBattleEvents();
     updateSinkCount();
   }
 
   function setStatus(text) {
+    statusSeq++;
     const el = contentEl.querySelector('#bs-status');
     if (el) el.textContent = text;
+  }
+
+  // Show "their turn" after a beat — unless something else has updated the status since
+  // (e.g. they already fired and missed, making it my turn again).
+  function deferTheirTurnStatus() {
+    const seq = statusSeq;
+    setTimeout(() => {
+      if (seq === statusSeq && !isMyTurn && !gameOver) setStatus(`⏳ ${nameFor(oppRole)}'s turn…`);
+    }, 1200);
   }
 
   function updateSinkCount() {
     const el = contentEl.querySelector('#bs-sinks');
     if (el) el.textContent = sinkText();
-  }
-
-  function updateStreakDisplay() {
-    const el = contentEl.querySelector('#bs-streak');
-    if (!el) return;
-    if (myMissStreak >= 1) {
-      el.style.display = '';
-      el.textContent = `🎯 ${myMissStreak} miss streak${myMissStreak >= 3 ? ' — they can really feel it!' : myMissStreak >= 2 ? ' — escalating…' : ''}`;
-    } else {
-      el.style.display = 'none';
-    }
   }
 
   // ── RESULT PHASE ──────────────────────────────────────────────────────────
@@ -513,6 +1033,7 @@ export function renderBattleships(root) {
     // The winner's in-game vibes end here. The loser's keep running until the winner's
     // control message lands (it tops the time up), so nothing gaps or races the stop.
     if (iWon) haptics.stopAll();
+    renderRoulette();   // hides the in-game panel
     const oppName = nameFor(oppRole);
 
     if (iWon) {
@@ -521,6 +1042,7 @@ export function renderBattleships(root) {
           <div class="bs-result-icon">🏆</div>
           <div class="bs-result-title">Victory!</div>
           <div class="bs-result-sub">You sank all of ${escHtml(oppName)}'s ships!</div>
+          ${rResultHTML()}
           <div class="bs-vibe-ctrl-panel">
             <div class="bs-vibe-ctrl-title">Control ${escHtml(oppName)}'s Vibe</div>
             <div class="forfeit-slider-row" style="margin:14px 0 8px;">
@@ -582,6 +1104,7 @@ export function renderBattleships(root) {
           <div class="bs-result-icon">💔</div>
           <div class="bs-result-title">Defeated</div>
           <div class="bs-result-sub">${escHtml(nameFor(oppRole))} sank all your ships!</div>
+          ${rResultHTML()}
           <div class="bs-vibe-status">
             <div class="bs-vibe-status-icon">📳</div>
             <div id="bs-vibe-label">Waiting for ${escHtml(nameFor(oppRole))} to take control…</div>
@@ -600,7 +1123,11 @@ export function renderBattleships(root) {
     navigate(`#/session/${state.sessionId}`);
   }
 
-  function startBattle() { renderBattle(); }
+  function startBattle() {
+    // Host fires first. Both clients run this, so Salvo shot counts start in step.
+    if (myRole === 'host') beginMyTurn(); else beginOppTurn();
+    renderBattle();
+  }
 
   // ── Socket handlers ───────────────────────────────────────────────────────
   const onBsReady = () => {
@@ -608,22 +1135,43 @@ export function renderBattleships(root) {
     if (myReadySent) startBattle();
   };
 
+  function shipName(id) { return SHIPS.find(s => s.id === id)?.name || id; }
+
+  // Opponent fired a single shot at me
   const onBsShot = (ev) => {
     const { r, c } = ev.detail;
     if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || r >= G || c < 0 || c >= G) return;
     if (myDamage[r][c]) return; // already resolved — ignore a replayed/duplicate shot
     const sid = myGrid[r][c];
-    const hit = sid !== null;
 
-    if (hit) {
+    // Mine: no damage, no bank deposit — their turn ends and the effect goes off on them
+    if (sid === null && myMines[r][c]) {
+      myDamage[r][c] = 'mine';
+      socket.send({ type: MSG.BS_RESULT, r, c, hit: false, sunk: false, sunkId: null, mine: true, gameOver: false });
+      afterOppVolley(false, true);
+      if (phase === 'battle') {
+        refreshBattleGrid('my');
+        setStatus(myTurnStatus());
+      }
+      triggerMine('opp');
+      return;
+    }
+
+    if (sid !== null) {
       myDamage[r][c] = 'hit';
       shipHp[sid]--;
       const sunk    = shipHp[sid] === 0;
       const allGone = SHIPS.every(s => shipHp[s.id] === 0);
 
-      addHitVibe();
+      myBank += HIT_DEP;
+      strokeEvent('opp', 'hit');
+      strokeEvent('me', 'shipHit');
+      let paid = 0;
+      if (sunk) { paid = payOutMine([sid]); strokeEvent('opp', 'sink'); }
+      else { depositPulse(0.6, 300); updateBankUI(); }
 
       socket.send({ type: MSG.BS_RESULT, r, c, hit: true, sunk, sunkId: sunk ? sid : null, gameOver: allGone });
+      rShot('opp', { sunk: sunk ? 1 : 0, allGone });
 
       if (allGone) {
         iWon = false; gameOver = true;
@@ -631,43 +1179,58 @@ export function renderBattleships(root) {
         setTimeout(() => renderResult(), 600);
         return;
       }
-      // Hit but game not over — opponent keeps their turn
+      const keep = afterOppVolley(true, false);
       if (phase === 'battle') {
         refreshBattleGrid('my');
-        const shipName = SHIPS.find(s => s.id === sid)?.name || sid;
-        setStatus(sunk
-          ? `💥 Your ${shipName} was sunk! ${nameFor(oppRole)} fires again…`
-          : `💥 Hit on your ${shipName}! ${nameFor(oppRole)} fires again…`);
+        refreshBattleGrid('opp');
+        const what = sunk
+          ? `💥 Your ${shipName(sid)} was sunk!${paid ? ` Paying out ${fmtSec(paid)}.` : ''}`
+          : `💥 Hit on your ${shipName(sid)}!`;
+        setStatus(keep ? `${what} ${oppKeepsFiring()}` : `${what} ${myTurnStatus()}`);
       }
       return;
-    } else {
-      myDamage[r][c] = 'miss';
-      socket.send({ type: MSG.BS_RESULT, r, c, hit: false, sunk: false, sunkId: null, gameOver: false });
     }
 
-    // Miss — my turn
+    myDamage[r][c] = 'miss';
+    oppBank += MISS_DEP;
+    updateBankUI();
+    socket.send({ type: MSG.BS_RESULT, r, c, hit: false, sunk: false, sunkId: null, gameOver: false });
+
+    const keep = afterOppVolley(false, false);
     if (phase === 'battle') {
-      isMyTurn = true;
       refreshBattleGrid('my');
-      setStatus('🎯 Your turn — click to fire');
+      refreshBattleGrid('opp');
+      setStatus(keep ? `🌊 They missed. ${oppKeepsFiring()}` : myTurnStatus());
     }
   };
 
+  // Result of my single shot
   const onBsResult = (ev) => {
-    const { r, c, hit, sunk, sunkId, gameOver: allGone } = ev.detail;
-    oppShots[r][c] = hit ? 'hit' : 'miss';
+    const { r, c, hit, sunk, sunkId, mine, gameOver: allGone } = ev.detail;
+    if (oppShots[r]?.[c] !== 'pending') return; // not a shot I'm waiting on
 
-    if (hit) {
-      myMissStreak = 0;
-      if (sunk && sunkId) oppHp[sunkId] = 0;
-      oppVibeSeconds += 15;
-      updateVibeBadges();
-    } else {
-      myMissStreak++;
-      setStatus('🌊 Miss!');
-      applyMissVibe();
+    if (mine) {
+      oppShots[r][c] = 'mine';
+      afterMyVolley(false, true);
+      if (phase === 'battle') { refreshBattleGrid('opp'); setStatus('💥 Mine! Your turn is over.'); }
+      triggerMine('me');
+      deferTheirTurnStatus();
+      return;
     }
-    updateStreakDisplay();
+
+    oppShots[r][c] = hit ? 'hit' : 'miss';
+    let paid = 0;
+    if (hit) {
+      oppBank += HIT_DEP;
+      strokeEvent('me', 'hit');
+      strokeEvent('opp', 'shipHit');
+      if (sunk && sunkId) { oppHp[sunkId] = 0; paid = payOutTheirs([sunkId]); strokeEvent('me', 'sink'); }
+    } else {
+      myBank += MISS_DEP;
+      depositPulse(0.3, 150);
+    }
+    updateBankUI();
+    rShot('me', { sunk: sunk && sunkId ? 1 : 0, allGone });
 
     if (allGone) {
       iWon = true; gameOver = true;
@@ -676,45 +1239,17 @@ export function renderBattleships(root) {
       return;
     }
 
-    if (hit) {
-      // Hit — I keep my turn
-      isMyTurn = true;
-      if (phase === 'battle') {
-        refreshBattleGrid('opp');
-        setStatus(sunk && sunkId
-          ? `💥 Sank their ${SHIPS.find(s => s.id === sunkId)?.name || sunkId}! Fire again!`
-          : '💥 Hit! Fire again!');
-      }
-    } else {
-      // Miss — turn passes
-      isMyTurn = false;
-      if (phase === 'battle') {
-        refreshBattleGrid('opp');
-        setTimeout(() => setStatus(`⏳ ${nameFor(oppRole)}'s turn…`), 1200);
-      }
-    }
+    const keep = afterMyVolley(hit, false);
+    if (phase !== 'battle') return;
+    refreshBattleGrid('opp');
+    const what = hit
+      ? (sunk && sunkId
+          ? `💥 Sank their ${shipName(sunkId)}!${paid ? ` ${fmtSec(paid)} payout — you're in control.` : ''}`
+          : '💥 Hit!')
+      : `🌊 Miss!${MISS_DEP ? ` +${fmtSec(MISS_DEP)} to your bank.` : ''}`;
+    if (keep) setStatus(`${what} ${SALVO ? shotsWord(myShotsLeft) : 'Fire again!'}`);
+    else { setStatus(SALVO && hit ? `${what} Out of shots.` : what); deferTheirTurnStatus(); }
   };
-
-  // 15s per hit on my ships. Start at full intensity rather than whatever level the last
-  // forfeit slider left behind (which could be 0, making the hit silent).
-  function addHitVibe() {
-    if (gameOver) return;
-    if (haptics.getForfeitSeconds() > 0) { haptics.addForfeitSeconds(15); return; }
-    haptics.setForfeitIntensity(1);
-    haptics.setWaveVibeMode(true);
-    haptics.startForfeitVibe(15);
-  }
-
-  function applyMissVibe() {
-    if (MULT <= 0) return;
-    // Ramp both intensity and duration with every consecutive miss, uncapped — it
-    // keeps getting worse until a hit resets myMissStreak to 0. Intensity naturally
-    // ceilings at 1.0 (device max), but duration has no ceiling and keeps growing.
-    const t = myMissStreak / 6; // 6-miss span sets the ramp rate; streak itself is uncapped
-    const intensity   = Math.min(1.0, 0.35 + 0.65 * t * (MULT / 1.5));
-    const durationMs  = Math.round(250 + 900 * t);
-    haptics.pulse(intensity, durationMs);
-  }
 
   // Power-up received: opponent fired a power-up at me
   const onBsPowerupUse = (ev) => {
@@ -722,35 +1257,56 @@ export function renderBattleships(root) {
     const cells = getPuCells(puType, r, c, ori);
 
     if (puType === 'sonar') {
-      // Sonar: reply with ship/clear data, no damage
+      // Sonar: reply with ship/mine/clear data, no damage, no turn change
       const resultCells = cells.map(p => ({
         r: p.r, c: p.c,
         hasShip: myGrid[p.r][p.c] !== null,
+        mine: myGrid[p.r][p.c] === null && myMines[p.r][p.c] && !myDamage[p.r][p.c],
       }));
       socket.send({ type: MSG.BS_POWERUP_RESULT, puType: 'sonar', cells: resultCells, gameOver: false });
       return;
     }
 
-    // Attack power-ups: check damage
+    // Attack power-ups: only cells not already shot count. The attacker only waits on
+    // those (it marked them 'pending'), so both sides bank the same cells.
     let allGone = false;
+    let anyHit = false;
+    let mineHit = false;
+    const sunkIds = [];
     const resultCells = [];
     cells.forEach(p => {
+      if (myDamage[p.r][p.c]) {
+        resultCells.push({ r: p.r, c: p.c, hit: false, sunk: false, sunkId: null });
+        return;
+      }
       const sid = myGrid[p.r][p.c];
-      const hit = sid !== null && myDamage[p.r][p.c] !== 'hit';
-      if (hit) {
+      if (sid !== null) {
         myDamage[p.r][p.c] = 'hit';
         shipHp[sid]--;
+        anyHit = true;
+        myBank += HIT_DEP;
         const sunk = shipHp[sid] === 0;
-        if (sunk && !allGone) allGone = SHIPS.every(s => shipHp[s.id] === 0);
+        if (sunk) { sunkIds.push(sid); allGone = SHIPS.every(s => shipHp[s.id] === 0); }
         resultCells.push({ r: p.r, c: p.c, hit: true, sunk, sunkId: sunk ? sid : null });
-        addHitVibe();
+      } else if (myMines[p.r][p.c]) {
+        myDamage[p.r][p.c] = 'mine';
+        mineHit = true;
+        resultCells.push({ r: p.r, c: p.c, hit: false, sunk: false, sunkId: null, mine: true });
       } else {
-        if (!hit) myDamage[p.r][p.c] = myDamage[p.r][p.c] || 'miss';
+        myDamage[p.r][p.c] = 'miss';
+        oppBank += MISS_DEP;
         resultCells.push({ r: p.r, c: p.c, hit: false, sunk: false, sunkId: null });
       }
     });
 
+    let paid = 0;
+    if (anyHit) { strokeEvent('opp', 'hit'); strokeEvent('me', 'shipHit'); }
+    if (sunkIds.length) { paid = payOutMine(sunkIds); strokeEvent('opp', 'sink'); }
+    else if (anyHit) depositPulse(0.6, 300);
+    updateBankUI();
+
     socket.send({ type: MSG.BS_POWERUP_RESULT, puType, cells: resultCells, gameOver: allGone });
+    rShot('opp', { sunk: sunkIds.length, allGone });
 
     if (allGone) {
       iWon = false; gameOver = true;
@@ -759,16 +1315,16 @@ export function renderBattleships(root) {
       return;
     }
 
-    const anyHit = resultCells.some(p => p.hit);
+    const keep = afterOppVolley(anyHit, mineHit);
     if (phase === 'battle') {
       refreshBattleGrid('my');
-      if (!anyHit) {
-        // All missed — my turn
-        isMyTurn = true;
-        setStatus('🎯 Your turn — click to fire');
-      }
-      // Any hit — opponent keeps their turn, no status change needed
+      refreshBattleGrid('opp');
+      const what = sunkIds.length
+        ? `💥 Lost: ${sunkIds.map(shipName).join(', ')}!${paid ? ` Paying out ${fmtSec(paid)}.` : ''}`
+        : anyHit ? '💥 Their volley hit you!' : '🌊 Their volley missed.';
+      setStatus(keep ? `${what} ${oppKeepsFiring()}` : `${what} ${myTurnStatus()}`);
     }
+    if (mineHit) triggerMine('opp');
   };
 
   // Power-up result returned: result of my power-up firing
@@ -776,34 +1332,45 @@ export function renderBattleships(root) {
     const { puType, cells, gameOver: allGone } = ev.detail;
 
     if (puType === 'sonar') {
-      cells.forEach(p => { sonarMap[p.r][p.c] = p.hasShip ? 'ship' : 'clear'; });
-      refreshBattleGrid('opp');
-      setStatus('📡 Sonar results shown — your turn continues');
+      cells.forEach(p => {
+        if (sonarMap[p.r]?.[p.c] === undefined) return;
+        sonarMap[p.r][p.c] = p.hasShip ? 'ship' : p.mine ? 'mine' : 'clear';
+      });
       // Sonar is a free action: turn stays with me
       isMyTurn = true;
       refreshBattleGrid('opp');
+      setStatus(`📡 Sonar results shown — ${myTurnStatus().replace('🎯 ', '').toLowerCase()}`);
       return;
     }
 
-    // Attack result
+    // Attack result — only cells I marked pending count. Cells that were already hit or
+    // missed keep their old state (a re-covered hit used to be overwritten as a miss).
     let hitCount = 0;
     let missCount = 0;
+    let mineHit = false;
+    const sunkIds = [];
     cells.forEach(p => {
+      if (oppShots[p.r]?.[p.c] !== 'pending') return;
+      if (p.mine) { oppShots[p.r][p.c] = 'mine'; mineHit = true; return; }
       oppShots[p.r][p.c] = p.hit ? 'hit' : 'miss';
-      if (p.hit) { hitCount++; if (p.sunk && p.sunkId) oppHp[p.sunkId] = 0; }
-      else missCount++;
+      if (p.hit) {
+        hitCount++;
+        oppBank += HIT_DEP;
+        if (p.sunk && p.sunkId) { oppHp[p.sunkId] = 0; sunkIds.push(p.sunkId); }
+      } else {
+        missCount++;
+        myBank += MISS_DEP;
+      }
     });
+    // Anything still pending (shouldn't happen) is cleared so the cell can be fired on again
+    cells.forEach(p => { if (oppShots[p.r]?.[p.c] === 'pending') oppShots[p.r][p.c] = null; });
 
-    if (hitCount > 0) {
-      myMissStreak = 0;
-      oppVibeSeconds += hitCount * 15;
-      updateVibeBadges();
-    } else {
-      myMissStreak += missCount;
-      setStatus(`🌊 All ${missCount} missed!`);
-      applyMissVibe();
-    }
-    updateStreakDisplay();
+    let paid = 0;
+    if (hitCount) { strokeEvent('me', 'hit'); strokeEvent('opp', 'shipHit'); }
+    if (sunkIds.length) { paid = payOutTheirs(sunkIds); strokeEvent('me', 'sink'); }
+    if (hitCount === 0 && missCount > 0) depositPulse(0.3, 150);
+    updateBankUI();
+    rShot('me', { sunk: sunkIds.length, allGone });
 
     if (allGone) {
       iWon = true; gameOver = true;
@@ -812,29 +1379,38 @@ export function renderBattleships(root) {
       return;
     }
 
-    if (hitCount > 0) {
-      // Hit — I keep my turn
-      isMyTurn = true;
-      if (phase === 'battle') {
-        refreshBattleGrid('opp');
-        const sunkNames = cells.filter(p => p.sunk && p.sunkId).map(p => SHIPS.find(s => s.id === p.sunkId)?.name).filter(Boolean);
-        setStatus(sunkNames.length
-          ? `💥 ${hitCount} hit${hitCount>1?'s':''}! Sank: ${sunkNames.join(', ')}! Fire again!`
-          : `💥 ${hitCount} hit${hitCount>1?'s':''}! Fire again!`);
-      }
-    } else {
-      // All missed — turn passes
-      isMyTurn = false;
-      if (phase === 'battle') {
-        refreshBattleGrid('opp');
-        setTimeout(() => setStatus(`⏳ ${nameFor(oppRole)}'s turn…`), 1200);
-      }
+    const keep = afterMyVolley(hitCount > 0, mineHit);
+    if (phase === 'battle') {
+      refreshBattleGrid('opp');
+      const sunkNames = sunkIds.map(shipName);
+      const what = hitCount
+        ? `💥 ${hitCount} hit${hitCount > 1 ? 's' : ''}!${sunkNames.length ? ` Sank: ${sunkNames.join(', ')}!` : ''}${paid ? ` ${fmtSec(paid)} payout — you're in control.` : ''}`
+        : missCount
+          ? `🌊 All missed!${MISS_DEP ? ` +${fmtSec(missCount * MISS_DEP)} to your bank.` : ''}`
+          : '';
+      if (mineHit) setStatus(`${what} 💥 Mine! Your turn is over.`.trim());
+      else if (keep) setStatus(`${what} ${SALVO ? shotsWord(myShotsLeft) : 'Fire again!'}`);
+      else setStatus(what || '🌊 Nothing new hit.');
+      if (!keep) deferTheirTurnStatus();
     }
+    if (mineHit) triggerMine('me');
+  };
+
+  // Opponent sank one of my ships and chose keep/swap
+  const onBsRoulette = (ev) => {
+    if (rPick?.chooser === 'opp') rApplyChoice(!!ev.detail.swap);
+  };
+
+  // Shooter finished the edge/forfeit their mine set off
+  const onBsMineDone = () => {
+    if (pause?.shooter === 'opp') resolvePause();
   };
 
   const onBsVibeCtrl = (ev) => {
-    if (iWon) return;
     const { intensity, pattern } = ev.detail;
+    // Mid-game: the opponent is steering a payout they earned by sinking my ship.
+    if (!gameOver) { applyPayoutCtrl(intensity, pattern); return; }
+    if (iWon) return;
     if (intensity === 0) {
       haptics.stopAll();
       const lbl = contentEl.querySelector('#bs-vibe-label');
@@ -857,7 +1433,17 @@ export function renderBattleships(root) {
   const onBsEnd = () => { haptics.stopAll(); goLobby(); };
 
   let onResultPanic = null;
-  const onPanic = () => { if (onResultPanic) onResultPanic(); };
+  // Hard Stop reaches both clients (MSG.VIBE_PANIC), so both drop any running payout.
+  const onPanic = () => {
+    if (onResultPanic) onResultPanic();
+    myPayoutSec = 0;
+    oppPayoutSec = 0;
+    // Hard Stop also ends a mine edge/forfeit on both sides (both clients get the panic)
+    myEdging = false;
+    oppEdging = false;
+    if (pause) { pause = null; renderMineBox(); refreshBattleGrid('opp'); }
+    updateBankUI();
+  };
   window.addEventListener('vibe-panic', onPanic);
 
   const onDisconnect = () => {
@@ -902,17 +1488,15 @@ export function renderBattleships(root) {
   socket.addEventListener(MSG.BS_POWERUP_RESULT, onBsPowerupResult);
   socket.addEventListener(MSG.BS_VIBE_CTRL,      onBsVibeCtrl);
   socket.addEventListener(MSG.BS_END,            onBsEnd);
+  socket.addEventListener(MSG.BS_MINE_DONE,      onBsMineDone);
+  socket.addEventListener(MSG.BS_ROULETTE,       onBsRoulette);
   socket.addEventListener(MSG.PEER_LEFT,         onPeerLeft);
 
   // ── Keyboard ──────────────────────────────────────────────────────────────
   const onKey = (e) => {
     if (e.key !== 'r' && e.key !== 'R') return;
     if (phase === 'placement') { toggleOrient(); return; }
-    if (phase === 'battle' && activePu === 'torpedo') {
-      puOrient = puOrient === 'h' ? 'v' : 'h';
-      renderPuBar();
-      setStatus(`🚀 Torpedo [${puOrient === 'h' ? '→' : '↓'}]: click target`);
-    }
+    if (phase === 'battle' && activePu === 'torpedo') rotateTorpedo();
   };
   document.addEventListener('keydown', onKey);
 
@@ -950,12 +1534,15 @@ export function renderBattleships(root) {
     socket.removeEventListener(MSG.BS_POWERUP_RESULT, onBsPowerupResult);
     socket.removeEventListener(MSG.BS_VIBE_CTRL,      onBsVibeCtrl);
     socket.removeEventListener(MSG.BS_END,            onBsEnd);
+    socket.removeEventListener(MSG.BS_MINE_DONE,      onBsMineDone);
+    socket.removeEventListener(MSG.BS_ROULETTE,       onBsRoulette);
     socket.removeEventListener(MSG.PEER_LEFT,         onPeerLeft);
     document.getElementById('bs-reconn-overlay')?.remove();
     haptics.stopAll();
   }, { once: true });
 
   renderPlacement();
+  renderRoulette();
 }
 
 function escHtml(s) {

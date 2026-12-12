@@ -49,6 +49,9 @@ export function renderLobby(root) {
   let selectedLcReward = 'full';
   let selectedBsGridSize = 'standard';
   let selectedBsVibeMultiplier = 1.5;
+  let selectedBsTurns = 'classic';
+  let selectedBsMines = false;
+  let selectedBsRoulette = false;
   let selectedUnoRounds = 5;
   let selectedWcPlanner = 'host';
   const ALL_UNO_PACKS = ['plus10', 'edge', 'skipall', 'swaphands', 'doubledown', 'ctrl2', 'mirror', 'deflect'];
@@ -605,12 +608,33 @@ export function renderLobby(root) {
           </div>
         </div>
         <div class="mm-rounds-row" style="margin-top:4px;">
-          <span>Miss vibe:</span>
+          <span title="Misses and hits taken fill your bank; it pays out when one of your ships sinks">Bank rate:</span>
           <div class="mm-rounds-btns" id="bs-vibe-mult-btns">
             <button class="mm-rounds-btn ghost" data-bs-mult="0">Off</button>
             <button class="mm-rounds-btn mm-rounds-selected" data-bs-mult="1.5">Low</button>
             <button class="mm-rounds-btn ghost" data-bs-mult="2">Medium</button>
             <button class="mm-rounds-btn ghost" data-bs-mult="3">High</button>
+          </div>
+        </div>
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="Salvo: one shot per ship you still have afloat; turn ends when they're used">Turns:</span>
+          <div class="mm-rounds-btns" id="bs-turns-btns">
+            <button class="mm-rounds-btn mm-rounds-selected" data-bs-turns="classic">Classic (hit = fire again)</button>
+            <button class="mm-rounds-btn ghost" data-bs-turns="salvo">Salvo</button>
+          </div>
+        </div>
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="Lay mines on open water. Hitting one sets off a random effect on the shooter">Mines:</span>
+          <div class="mm-rounds-btns" id="bs-mines-btns">
+            <button class="mm-rounds-btn mm-rounds-selected" data-bs-mines="off">Off</button>
+            <button class="mm-rounds-btn ghost" data-bs-mines="on">On</button>
+          </div>
+        </div>
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="One end-of-game forfeit is always showing — the loser pays it (rarely, the winner). Sinking a ship lets you keep it or swap it; the winning sink can't.">Forfeit Roulette:</span>
+          <div class="mm-rounds-btns" id="bs-roulette-btns">
+            <button class="mm-rounds-btn mm-rounds-selected" data-bs-roulette="off">Off</button>
+            <button class="mm-rounds-btn ghost" data-bs-roulette="on">On</button>
           </div>
         </div>
       </div>
@@ -858,6 +882,9 @@ export function renderLobby(root) {
   const bsConfig = root.querySelector('#bs-config');
   const bsGridBtns = root.querySelector('#bs-grid-btns');
   const bsVibeBtns = root.querySelector('#bs-vibe-mult-btns');
+  const bsTurnsBtns = root.querySelector('#bs-turns-btns');
+  const bsMinesBtns = root.querySelector('#bs-mines-btns');
+  const bsRouletteBtns = root.querySelector('#bs-roulette-btns');
   const snlConfig = root.querySelector('#snl-config');
   const snlModeRow = root.querySelector('#snl-mode-row');
   const snlModeBtns = root.querySelector('#snl-mode-btns');
@@ -964,6 +991,24 @@ export function renderLobby(root) {
     });
     bsVibeBtns.querySelectorAll('[data-bs-mult]').forEach(b => {
       const sel = parseFloat(b.dataset.bsMult) === selectedBsVibeMultiplier;
+      b.classList.toggle('mm-rounds-selected', sel);
+      b.classList.toggle('ghost', !sel);
+      b.disabled = state.role !== 'host';
+    });
+    bsTurnsBtns.querySelectorAll('[data-bs-turns]').forEach(b => {
+      const sel = b.dataset.bsTurns === selectedBsTurns;
+      b.classList.toggle('mm-rounds-selected', sel);
+      b.classList.toggle('ghost', !sel);
+      b.disabled = state.role !== 'host';
+    });
+    bsMinesBtns.querySelectorAll('[data-bs-mines]').forEach(b => {
+      const sel = (b.dataset.bsMines === 'on') === selectedBsMines;
+      b.classList.toggle('mm-rounds-selected', sel);
+      b.classList.toggle('ghost', !sel);
+      b.disabled = state.role !== 'host';
+    });
+    bsRouletteBtns.querySelectorAll('[data-bs-roulette]').forEach(b => {
+      const sel = (b.dataset.bsRoulette === 'on') === selectedBsRoulette;
       b.classList.toggle('mm-rounds-selected', sel);
       b.classList.toggle('ghost', !sel);
       b.disabled = state.role !== 'host';
@@ -1354,6 +1399,9 @@ export function renderLobby(root) {
     lcReward: selectedLcReward,
     bsGridSize: selectedBsGridSize,
     bsVibeMultiplier: selectedBsVibeMultiplier,
+    bsTurns: selectedBsTurns,
+    bsMines: selectedBsMines,
+    bsRoulette: selectedBsRoulette,
     unoRounds: selectedUnoRounds,
     unoSpecialPacks: selectedUnoSpecialPacks,
     wcPlanner: selectedWcPlanner,
@@ -1456,6 +1504,9 @@ export function renderLobby(root) {
     if (ev.detail.lcReward)                        selectedLcReward = ev.detail.lcReward;
     if (ev.detail.bsGridSize)                      selectedBsGridSize = ev.detail.bsGridSize;
     if (ev.detail.bsVibeMultiplier !== undefined)  selectedBsVibeMultiplier = ev.detail.bsVibeMultiplier;
+    if (ev.detail.bsTurns)                         selectedBsTurns = ev.detail.bsTurns;
+    if (ev.detail.bsMines !== undefined)           selectedBsMines = !!ev.detail.bsMines;
+    if (ev.detail.bsRoulette !== undefined)        selectedBsRoulette = !!ev.detail.bsRoulette;
     if (ev.detail.unoRounds)                        selectedUnoRounds = ev.detail.unoRounds;
     if (ev.detail.unoSpecialPacks)                  selectedUnoSpecialPacks = ev.detail.unoSpecialPacks;
     if (ev.detail.wcPlanner)                        selectedWcPlanner = ev.detail.wcPlanner;
@@ -1576,6 +1627,9 @@ export function renderLobby(root) {
       case 'battleships':
         selectedBsGridSize = 'large';
         selectedBsVibeMultiplier = 2;
+        selectedBsTurns = 'classic';
+        selectedBsMines = true;
+        selectedBsRoulette = false;
         break;
       case 'standoff':
         selectedSoDifficulty = 'experienced';
@@ -1879,6 +1933,33 @@ export function renderLobby(root) {
     const btn = e.target.closest('[data-bs-grid]');
     if (!btn) return;
     selectedBsGridSize = btn.dataset.bsGrid;
+    paintOptions();
+    sendConfig();
+  });
+
+  bsTurnsBtns.addEventListener('click', (e) => {
+    if (state.role !== 'host') return;
+    const btn = e.target.closest('[data-bs-turns]');
+    if (!btn) return;
+    selectedBsTurns = btn.dataset.bsTurns === 'salvo' ? 'salvo' : 'classic';
+    paintOptions();
+    sendConfig();
+  });
+
+  bsRouletteBtns.addEventListener('click', (e) => {
+    if (state.role !== 'host') return;
+    const btn = e.target.closest('[data-bs-roulette]');
+    if (!btn) return;
+    selectedBsRoulette = btn.dataset.bsRoulette === 'on';
+    paintOptions();
+    sendConfig();
+  });
+
+  bsMinesBtns.addEventListener('click', (e) => {
+    if (state.role !== 'host') return;
+    const btn = e.target.closest('[data-bs-mines]');
+    if (!btn) return;
+    selectedBsMines = btn.dataset.bsMines === 'on';
     paintOptions();
     sendConfig();
   });

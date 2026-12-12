@@ -320,7 +320,10 @@ wss.on('connection', (ws) => {
       const lcDeckSize = Number.isInteger(msg.lcDeckSize) && msg.lcDeckSize >= 1 && msg.lcDeckSize <= 6 ? msg.lcDeckSize : 2;
       const lcReward = msg.lcReward === 'half' ? 'half' : 'full';
       const bsGridSize = ['standard', 'large'].includes(msg.bsGridSize) ? msg.bsGridSize : 'standard';
-      const bsVibeMultiplier = [1, 1.5, 2, 3].includes(Number(msg.bsVibeMultiplier)) ? Number(msg.bsVibeMultiplier) : 1.5;
+      const bsVibeMultiplier = [0, 1, 1.5, 2, 3].includes(Number(msg.bsVibeMultiplier)) ? Number(msg.bsVibeMultiplier) : 1.5;
+      const bsTurns = msg.bsTurns === 'salvo' ? 'salvo' : 'classic';
+      const bsMines = !!msg.bsMines;
+      const bsRoulette = !!msg.bsRoulette;
       const VALID_UNO_PACKS = ['plus10', 'edge', 'skipall', 'swaphands', 'doubledown', 'ctrl2', 'mirror', 'deflect'];
       const unoSpecialPacks = Array.isArray(msg.unoSpecialPacks) ? msg.unoSpecialPacks.filter(p => VALID_UNO_PACKS.includes(p)) : [];
       const snlMode = ['versus', 'solo', 'watched'].includes(msg.snlMode) ? msg.snlMode : 'versus';
@@ -363,7 +366,7 @@ wss.on('connection', (ws) => {
       }
       s.edgeMode = edgeMode;
       const guest2Name = s.guest2?.name ?? (cqBotEnabled ? 'Computer' : null);
-      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
+      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, bsTurns, bsMines, bsRoulette, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
       return;
     }
 
@@ -452,7 +455,10 @@ wss.on('connection', (ws) => {
         lcDeckSize: Number.isInteger(msg.lcDeckSize) && msg.lcDeckSize >= 1 && msg.lcDeckSize <= 6 ? msg.lcDeckSize : 2,
         lcReward: msg.lcReward === 'half' ? 'half' : 'full',
         bsGridSize: ['standard', 'large'].includes(msg.bsGridSize) ? msg.bsGridSize : 'standard',
-        bsVibeMultiplier: [1, 1.5, 2, 3].includes(Number(msg.bsVibeMultiplier)) ? Number(msg.bsVibeMultiplier) : 1.5,
+        bsVibeMultiplier: [0, 1, 1.5, 2, 3].includes(Number(msg.bsVibeMultiplier)) ? Number(msg.bsVibeMultiplier) : 1.5,
+        bsTurns: msg.bsTurns === 'salvo' ? 'salvo' : 'classic',
+        bsMines: !!msg.bsMines,
+        bsRoulette: !!msg.bsRoulette,
         unoSpecialPacks: Array.isArray(msg.unoSpecialPacks) ? msg.unoSpecialPacks.filter(p => ['plus10','edge','skipall','swaphands','doubledown','ctrl2','mirror','deflect'].includes(p)) : [],
         wcPlanner: msg.wcPlanner === 'guest' ? 'guest' : 'host',
         unoRounds: Number.isInteger(msg.unoRounds) && msg.unoRounds >= 1 && msg.unoRounds <= 10 ? msg.unoRounds : 5,
@@ -604,11 +610,11 @@ wss.on('connection', (ws) => {
     // 'manual': only what left it — cards discarded (drop) and spells played (played).
     if (msg.type === 'wi_inv_sync') {
       const ids = (v) => Array.isArray(v) ? v.filter(n => Number.isInteger(n) && n >= 0 && n < 1000).slice(0, 64) : [];
+      const manual = msg.reason === 'manual';
       broadcast(s, {
         type: 'wi_inv_sync', role,
         reason: manual ? 'manual' : 'card',
         seq: Number.isInteger(msg.seq) ? msg.seq : 0,
-      const manual = msg.reason === 'manual';
         ...(manual ? { drop: ids(msg.drop), played: ids(msg.played) } : { inv: ids(msg.inv), spells: ids(msg.spells) }),
       }, ws);
       return;
@@ -1235,6 +1241,7 @@ wss.on('connection', (ws) => {
         hit: !!c.hit, sunk: !!c.sunk,
         sunkId: c.sunkId ? String(c.sunkId) : null,
         hasShip: !!c.hasShip,
+        mine: !!c.mine,
       })) : [];
       broadcast(s, { type: 'bs_powerup_result', puType: String(msg.puType || ''), cells, gameOver: !!msg.gameOver }, ws);
       return;
@@ -1253,7 +1260,17 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'bs_result') {
-      broadcast(s, { type: 'bs_result', r: msg.r | 0, c: msg.c | 0, hit: !!msg.hit, sunk: !!msg.sunk, sunkId: msg.sunkId ? String(msg.sunkId) : null, gameOver: !!msg.gameOver }, ws);
+      broadcast(s, { type: 'bs_result', r: msg.r | 0, c: msg.c | 0, hit: !!msg.hit, sunk: !!msg.sunk, sunkId: msg.sunkId ? String(msg.sunkId) : null, mine: !!msg.mine, gameOver: !!msg.gameOver }, ws);
+      return;
+    }
+
+    if (msg.type === 'bs_mine_done') {
+      broadcast(s, { type: 'bs_mine_done' }, ws);
+      return;
+    }
+
+    if (msg.type === 'bs_roulette') {
+      broadcast(s, { type: 'bs_roulette', swap: !!msg.swap }, ws);
       return;
     }
 

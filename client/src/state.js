@@ -45,6 +45,9 @@ export const state = {
   lcReward: 'full',
   bsGridSize: 'standard',
   bsVibeMultiplier: 1.5,
+  bsTurns: 'classic',
+  bsMines: false,
+  bsRoulette: false,
   snlMode: 'versus',
   snlBoardSize: 'standard',
   snlDensity: 'even',
@@ -121,6 +124,9 @@ export function reset() {
   state.lcReward = 'full';
   state.bsGridSize = 'standard';
   state.bsVibeMultiplier = 1.5;
+  state.bsTurns = 'classic';
+  state.bsMines = false;
+  state.bsRoulette = false;
   state.snlMode = 'versus';
   state.snlBoardSize = 'standard';
   state.snlDensity = 'even';

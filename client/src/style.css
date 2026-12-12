@@ -2270,6 +2270,73 @@ button.ghost {
 .bs-cell.bs-sonar-ship::after  { content: '~'; font-size: 14px; color: #ff8866; }
 .bs-cell.bs-sonar-clear { background: rgba(92,255,212,0.06); }
 .bs-cell.bs-sonar-clear::after { content: '·'; font-size: 14px; color: rgba(92,255,212,0.3); }
+.bs-cell.bs-sonar-mine { background: rgba(255,170,0,0.22); }
+.bs-cell.bs-sonar-mine::after { content: '!'; font-size: 13px; font-weight: 800; color: #ffaa33; }
+
+/* Mines */
+.bs-cell.bs-mine, .bs-sp-cell.bs-mine { background: #3a2a10; }
+.bs-cell.bs-mine::after { content: '✹'; font-size: 13px; color: #ffaa33; }
+.bs-sp-cell.bs-mine { border: 1px solid #ffaa33; }
+.bs-cell.bs-mine-blown { background: #6b3a00; }
+.bs-cell.bs-mine-blown::after { content: '💥'; font-size: 11px; }
+/* Forfeit Roulette */
+.bs-roulette {
+  width: calc(100% - 32px);
+  max-width: 760px;
+  margin: 12px auto 0;
+  text-align: center;
+  background: rgba(255,77,141,0.08);
+  border: 1px solid rgba(255,77,141,0.45);
+  border-radius: 10px;
+  padding: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bs-rl-final { width: 100%; margin: 14px 0 4px; }
+.bs-rl-head { font-size: 13px; font-weight: 700; color: #ff8fb8; display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; }
+.bs-rl-text { font-size: 16px; font-weight: 700; line-height: 1.35; }
+.bs-rl-sub, .bs-rl-rule { font-size: 12px; color: var(--muted); }
+.bs-rl-lvl { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+.bs-rl-l2    { background: rgba(80,200,255,0.18); color: #7fd8ff; }
+.bs-rl-twist { background: rgba(255,210,80,0.2); color: #ffd250; }
+.bs-rl-payer { font-size: 13px; font-weight: 700; color: #ff8fb8; }
+.bs-rl-stake { background: rgba(255,77,141,0.2); color: #ff8fb8; }
+.bs-rl-notes { font-size: 13px; display: flex; flex-direction: column; gap: 2px; color: #ffd9e6; }
+.bs-rl-pick { border-top: 1px dashed rgba(255,77,141,0.4); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+.bs-rl-pick-title { font-size: 13px; font-weight: 700; }
+.bs-rl-offer { font-size: 15px; }
+.bs-rl-pick-btns { display: flex; gap: 10px; }
+.bs-rl-pick-btns button { min-width: 130px; }
+.bs-mine-box {
+  width: 100%;
+  max-width: 660px;
+  text-align: center;
+  background: rgba(255,170,51,0.12);
+  border: 1px solid rgba(255,170,51,0.5);
+  border-radius: 10px;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.bs-mine-title { font-size: 17px; font-weight: 800; color: #ffaa33; }
+.bs-mine-text  { font-size: 15px; }
+.bs-mine-wait  { font-size: 12px; color: var(--muted); }
+.bs-mine-box button { min-width: 140px; }
+.bs-strokes {
+  width: 100%;
+  max-width: 660px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: #c9a0ff;
+  background: rgba(170,102,255,0.10);
+  border: 1px solid rgba(170,102,255,0.35);
+  border-radius: 8px;
+  padding: 6px 12px;
+}
 
 /* Power-up preview on opponent grid */
 .bs-cell.bs-pu-preview { background: rgba(255,204,68,0.2); cursor: crosshair; }
@@ -2315,15 +2382,49 @@ button.ghost {
   margin-left: 2px;
 }
 
-/* Miss streak badge */
-.bs-streak {
-  font-size: 12px;
-  color: #ff9944;
-  font-weight: 600;
-  background: rgba(255,153,68,0.12);
-  border-radius: 5px;
-  padding: 2px 8px;
+/* Bank + payout */
+.bs-bank-row {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: 100%;
+  max-width: 660px;
 }
+.bs-bank {
+  font-size: 13px;
+  color: #ff5577;
+  background: rgba(255,85,119,0.10);
+  border: 1px solid rgba(255,85,119,0.28);
+  border-radius: 6px;
+  padding: 4px 12px;
+  cursor: help;
+}
+.bs-bank b { font-size: 15px; margin-left: 4px; }
+.bs-bank-opp {
+  color: #f4a800;
+  background: rgba(244,168,0,0.10);
+  border-color: rgba(244,168,0,0.28);
+}
+.bs-payout-me {
+  width: 100%;
+  max-width: 660px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ff5577;
+  background: rgba(255,85,119,0.14);
+  border: 1px solid rgba(255,85,119,0.4);
+  border-radius: 8px;
+  padding: 8px 14px;
+  animation: bs-vibe-pulse 1.2s ease-in-out infinite;
+}
+.bs-payout-ctrl {
+  max-width: 660px;
+  margin-top: 0;
+  border-color: rgba(244,168,0,0.45);
+}
+.bs-payout-ctrl .bs-vibe-ctrl-title { color: #f4a800; }
 
 @media (max-width: 480px) {
   .bs-grid-outer { --cell: 20px; --hdr: 15px; }
@@ -3352,6 +3453,7 @@ button.ghost {
 .wc-orders .wc-zone-label { margin: 0; }
 .wc-used { text-decoration: line-through; opacity: .5; }
 .wc-lock { text-align: center; font-size: 13px; color: var(--gold); }
+.wc-opening { margin-top: 4px; font-size: 12px; color: var(--gold); text-align: center; }
 .wc-small-btn { padding: 5px 10px !important; font-size: 12px !important; }
 
 .wc-remote { background: rgba(124,58,237,.12); border: 1px solid rgba(167,139,250,.3); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
@@ -3366,6 +3468,9 @@ button.ghost {
 .wc-ff-edge { border-left-color: #f97316; }
 .wc-ff-stroke { border-left-color: #ec4899; }
 .wc-ff-vibe { border-left-color: #a78bfa; }
+.wc-ff-combo { border-left-color: #facc15; }
+.wc-ff-part { font-size: 10px; font-weight: 700; opacity: 0.7; margin-right: 4px; }
+.wc-ff-left { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--gold); margin-left: 4px; }
 .wc-ff-mine { background: rgba(255,255,255,.09); }
 .wc-ff-head { display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; letter-spacing: .05em; }
 .wc-ff-who { color: var(--muted); }
@@ -3386,7 +3491,6 @@ button.ghost {
 .wc-sheet-text { font-size: 13px; color: var(--muted); line-height: 1.5; }
 .wc-opts { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .wc-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 10px 14px; }
-.wc-opening { margin-top: 4px; font-size: 12px; color: var(--gold); text-align: center; }
 .wc-opt small { font-size: 11px; opacity: .85; font-weight: 400; }
 .wc-opt-break { background: linear-gradient(135deg, #dc2626, #991b1b); color: #fff; border: none; }
 .wc-opt-stash { background: linear-gradient(135deg, #4b5563, #1f2937); color: #fff; border: none; }
@@ -3395,9 +3499,6 @@ button.ghost {
 .wc-over-title { font-size: 26px; font-weight: 900; }
 .wc-over-how { color: var(--muted); }
 .wc-over-line { font-size: 14px; }
-.wc-ff-combo { border-left-color: #facc15; }
-.wc-ff-part { font-size: 10px; font-weight: 700; opacity: 0.7; margin-right: 4px; }
-.wc-ff-left { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--gold); margin-left: 4px; }
 
 .wc-tip { position: fixed; z-index: 100000; display: none; max-width: 260px; padding: 8px 10px; border-radius: 8px;
   background: #0b1020f2; border: 1px solid rgba(92,255,212,.45); color: var(--ink); font-size: 12px; line-height: 1.45;
