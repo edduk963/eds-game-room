@@ -139,6 +139,7 @@ export const MSG = {
   BS_POWERUP_RESULT: 'bs_powerup_result',
   BS_MINE_DONE:      'bs_mine_done',
   BS_ROULETTE:       'bs_roulette',
+  BS_SKIP_PAYOUT:    'bs_skip_payout',
   WC_SYNC:         'wc_sync',
   WC_ACTION:       'wc_action',
   WC_STATE:        'wc_state',

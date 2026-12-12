@@ -558,6 +558,7 @@ export function triggerReckoning(postCumSeconds = 180) {
   }, 1000);
 }
 
+export const isWaveVibeMode = () => _waveVibeMode;
 export const getWaveState = () => _waveVibeMode ? vibeModeLabel(_getVibeMode()) : 'Steady';
 
 // Clears every timer this module owns. stopAll() used to miss the pulse timer, the two

@@ -2425,6 +2425,9 @@ button.ghost {
   border-color: rgba(244,168,0,0.45);
 }
 .bs-payout-ctrl .bs-vibe-ctrl-title { color: #f4a800; }
+.bs-vibe-ctrl-head { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.bs-payout-me { display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.bs-skip-btn { padding: 3px 10px; font-size: 12px; animation: none; }
 
 @media (max-width: 480px) {
   .bs-grid-outer { --cell: 20px; --hdr: 15px; }

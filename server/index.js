@@ -1269,6 +1269,12 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.type === 'bs_skip_payout') {
+      const target = ['host', 'guest'].includes(msg.target) ? msg.target : null;
+      if (target) broadcast(s, { type: 'bs_skip_payout', target }, ws);
+      return;
+    }
+
     if (msg.type === 'bs_roulette') {
       broadcast(s, { type: 'bs_roulette', swap: !!msg.swap }, ws);
       return;
@@ -1276,8 +1282,7 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'bs_vibe_ctrl') {
       const intensity = Math.max(0, Math.min(1, Number(msg.intensity) || 0));
-      const pattern = ['steady', 'wave', 'pulse'].includes(msg.pattern) ? msg.pattern : 'steady';
-      broadcast(s, { type: 'bs_vibe_ctrl', intensity, pattern }, ws);
+      broadcast(s, { type: 'bs_vibe_ctrl', intensity }, ws);
       return;
     }
 

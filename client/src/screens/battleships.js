@@ -3,7 +3,8 @@ import { state } from '../state.js';
 import { navigate } from '../main.js';
 import { MSG } from '../shared/messages.js';
 import * as haptics from '../haptics.js';
-import { initVibeModeBar } from '../vibeModeBar.js';
+import { initVibeModeBar, TEMPO_OPTIONS } from '../vibeModeBar.js';
+import { VIBE_MODES, vibeModeLabel } from '../vibeModes.js';
 import { rollMineEffect } from '../game/battleshipsMines.js';
 import { createRouletteDealer } from '../game/battleshipsRoulette.js';
 
@@ -80,7 +81,9 @@ export function renderBattleships(root) {
 
   // Bank: each of your misses and each hit you take adds to your own bank. When one of
   // your ships sinks, the whole bank pays out as one vibe, scaled by the ship's size,
-  // and the player who sank it controls intensity/pattern while it runs. Both clients
+  // and the player who sank it controls intensity while it runs — and the pattern/tempo,
+  // which are the shared per-player settings (state.vibeModes / MSG.VIBE_MODE_SET), the
+  // same patterns every other game uses. Both clients
   // see every shot result, so each tracks both banks identically — no extra messages.
   // Salvo means many more shots per turn, so misses bank half as much there.
   const MISS_DEP = (SALVO ? 1 : 2) * MULT;   // Classic: Low 3s · Medium 4s · High 6s
@@ -93,8 +96,8 @@ export function renderBattleships(root) {
   let myPayoutEnd = 0, oppPayoutEnd = 0;
   const myPayLeft  = () => Math.max(0, (myPayoutEnd  - Date.now()) / 1000);
   const oppPayLeft = () => Math.max(0, (oppPayoutEnd - Date.now()) / 1000);
-  let myPayoutIntensity = 0.8, myPayoutPattern = 'steady'; // set on me by the opponent
-  let ctrlIntensity = 0.8, ctrlPattern = 'steady';         // what I'm setting on them
+  let myPayoutIntensity = 0.8;   // set on me by the opponent
+  let ctrlIntensity = 0.8;       // what I'm setting on them
   let vibeInterval = null;
   let statusSeq    = 0;
 
@@ -438,9 +441,15 @@ export function renderBattleships(root) {
         </div>
         <div class="bs-mine-box" id="bs-mine-box" style="display:none"></div>
         <div class="bs-strokes" id="bs-strokes" style="display:none"></div>
-        <div class="bs-payout-me" id="bs-payout-me" style="display:none"></div>
+        <div class="bs-payout-me" id="bs-payout-me" style="display:none">
+          <span id="bs-payout-me-text"></span>
+          <button class="ghost bs-skip-btn" id="bs-skip-mine" title="End this payout now">Skip ⏭</button>
+        </div>
         <div class="bs-vibe-ctrl-panel bs-payout-ctrl" id="bs-payout-ctrl" style="display:none">
-          <div class="bs-vibe-ctrl-title" id="bs-ctrl-title"></div>
+          <div class="bs-vibe-ctrl-head">
+            <div class="bs-vibe-ctrl-title" id="bs-ctrl-title"></div>
+            <button class="ghost bs-skip-btn" id="bs-skip-opp" title="End this payout now">Skip ⏭</button>
+          </div>
           <div class="forfeit-slider-row" style="margin:10px 0 8px;">
             <span>Intensity</span>
             <input type="range" id="bs-pay-intensity" min="0" max="100" value="80" style="flex:1;margin:0 12px;">
@@ -448,11 +457,7 @@ export function renderBattleships(root) {
           </div>
           <div class="bs-pattern-row">
             <span>Pattern:</span>
-            <div class="mm-rounds-btns" id="bs-pay-patterns">
-              <button class="mm-rounds-btn" data-pat="steady">Steady</button>
-              <button class="mm-rounds-btn" data-pat="wave">Wave</button>
-              <button class="mm-rounds-btn" data-pat="pulse">Pulse</button>
-            </div>
+            ${patternControlsHTML()}
           </div>
         </div>
         <div class="bs-grids">
@@ -642,8 +647,7 @@ export function renderBattleships(root) {
       haptics.addForfeitSeconds(3600);
     } else {
       myPayoutIntensity = 0.6;
-      myPayoutPattern   = 'steady';
-      haptics.setWaveVibeMode(false);
+      haptics.setWaveVibeMode(true);    // plays my current pattern (state.vibeModes)
       haptics.setForfeitIntensity(0.6);
       haptics.startForfeitVibe(3600);
     }
@@ -654,7 +658,7 @@ export function renderBattleships(root) {
     else haptics.stopAll();
   }
   function startOppEdge() {
-    if (oppPayLeft() <= 0) { ctrlIntensity = 0.6; ctrlPattern = 'steady'; syncPayoutCtrl(); }
+    if (oppPayLeft() <= 0) { ctrlIntensity = 0.6; syncPayoutCtrl(); }
     oppEdging = true;
     resendCtrl();
   }
@@ -667,7 +671,7 @@ export function renderBattleships(root) {
   // over (the handler sets gameOver later in the same call) — the result screen takes over.
   function resendCtrl() {
     queueMicrotask(() => {
-      if (!gameOver && oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity, pattern: ctrlPattern });
+      if (!gameOver && oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity });
     });
   }
 
@@ -800,16 +804,20 @@ export function renderBattleships(root) {
     strokesEl.textContent = lines.join('   ·   ');
 
     const meEl = q('#bs-payout-me');
-    const level = `${Math.round(myPayoutIntensity * 100)}% ${myPayoutPattern}`;
+    const level = `${Math.round(myPayoutIntensity * 100)}% · ${patternText(myRole)}`;
+    const meText = q('#bs-payout-me-text');
     if (myEdging && !gameOver) {
       meEl.style.display = '';
-      meEl.textContent = `📳 Edging — ${opp} controls the vibe · ${level}`;
+      meText.textContent = `📳 Edging — ${opp} controls the vibe · ${level}`;
     } else if (myPayLeft() > 0 && !gameOver) {
       meEl.style.display = '';
-      meEl.textContent = `📳 Paying out ${fmtSec(myPayLeft())} — ${opp} is in control · ${level}`;
+      meText.textContent = `📳 Paying out ${fmtSec(myPayLeft())} — ${opp} is in control · ${level}`;
     } else {
       meEl.style.display = 'none';
     }
+    // Skip ends a payout only — a mine edge still ends with "Edged ✓"
+    q('#bs-skip-mine').style.display = myPayLeft() > 0 && !gameOver ? '' : 'none';
+    q('#bs-skip-opp').style.display  = oppPayLeft() > 0 && !gameOver ? '' : 'none';
 
     const ctrlEl = q('#bs-payout-ctrl');
     if ((oppPayLeft() > 0 || oppEdging) && !gameOver) {
@@ -829,27 +837,62 @@ export function renderBattleships(root) {
     if (!slider) return;
     slider.value = Math.round(ctrlIntensity * 100);
     contentEl.querySelector('#bs-pay-pct').textContent = `${slider.value}%`;
-    contentEl.querySelectorAll('#bs-pay-patterns [data-pat]').forEach(b => {
-      b.classList.toggle('mm-rounds-selected', b.dataset.pat === ctrlPattern);
-      b.classList.toggle('ghost', b.dataset.pat !== ctrlPattern);
-    });
+    syncPatternControls();
+  }
+
+  // Pattern + tempo for the opponent's toy: the shared per-player settings (the same list
+  // and messages as the header bar and every other game). The change reaches their client
+  // via MSG.VIBE_MODE_SET / VIBE_TEMPO_SET, and their running vibe picks it up live.
+  function patternControlsHTML() {
+    return `
+      <select class="vmb-select bs-pat-mode">
+        ${VIBE_MODES.map(m => `<option value="${m.id}">${escHtml(m.label)}</option>`).join('')}
+      </select>
+      <select class="vmb-select vmb-tempo-select bs-pat-tempo">
+        ${TEMPO_OPTIONS.map(t => `<option value="${t}">${t}x</option>`).join('')}
+      </select>`;
+  }
+  function syncPatternControls() {
+    contentEl.querySelectorAll('.bs-pat-mode').forEach(sel => { sel.value = state.vibeModes[oppRole] || 'random'; });
+    contentEl.querySelectorAll('.bs-pat-tempo').forEach(sel => { sel.value = String(state.vibeTempo[oppRole] || 1); });
+  }
+  function bindPatternControls() {
+    contentEl.querySelectorAll('.bs-pat-mode').forEach(sel => sel.addEventListener('change', () => {
+      state.vibeModes[oppRole] = sel.value;
+      socket.send({ type: MSG.VIBE_MODE_SET, target: oppRole, mode: sel.value });
+      syncPatternControls();
+    }));
+    contentEl.querySelectorAll('.bs-pat-tempo').forEach(sel => sel.addEventListener('change', () => {
+      const tempo = Number(sel.value);
+      state.vibeTempo[oppRole] = tempo;
+      socket.send({ type: MSG.VIBE_TEMPO_SET, target: oppRole, tempo });
+      syncPatternControls();
+    }));
+    syncPatternControls();
+  }
+  function patternText(role) {
+    return `${vibeModeLabel(state.vibeModes[role] || 'random')} ${state.vibeTempo[role] || 1}x`;
   }
 
   function attachPayoutEvents() {
     const slider = contentEl.querySelector('#bs-pay-intensity');
-    const pats   = contentEl.querySelector('#bs-pay-patterns');
     syncPayoutCtrl();
+    bindPatternControls();
+    // Either player can skip a running payout to move the game along. Both clients end it.
+    contentEl.querySelector('#bs-skip-mine').addEventListener('click', () => {
+      if (myPayLeft() <= 0) return;
+      socket.send({ type: MSG.BS_SKIP_PAYOUT, target: myRole });
+      endPayout(myRole);
+    });
+    contentEl.querySelector('#bs-skip-opp').addEventListener('click', () => {
+      if (oppPayLeft() <= 0) return;
+      socket.send({ type: MSG.BS_SKIP_PAYOUT, target: oppRole });
+      endPayout(oppRole);
+    });
     slider.addEventListener('input', () => {
       ctrlIntensity = slider.value / 100;
       contentEl.querySelector('#bs-pay-pct').textContent = `${slider.value}%`;
-      if (oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity, pattern: ctrlPattern });
-    });
-    pats.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-pat]');
-      if (!btn) return;
-      ctrlPattern = btn.dataset.pat;
-      syncPayoutCtrl();
-      if (oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity, pattern: ctrlPattern });
+      if (oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity });
     });
   }
 
@@ -867,10 +910,10 @@ export function renderBattleships(root) {
   function startMyPayout(sec) {
     if (sec <= 0) return;
     if (myPayLeft() <= 0 && !myEdging) {
-      // Fresh payout starts at the same 80% steady the controller's panel resets to
+      // Fresh payout starts at the same 80% the controller's panel resets to, in my
+      // current pattern (state.vibeModes — the controller can change it live)
       myPayoutIntensity = 0.8;
-      myPayoutPattern   = 'steady';
-      haptics.setWaveVibeMode(false);
+      haptics.setWaveVibeMode(true);
       haptics.setForfeitIntensity(0.8);
       haptics.startForfeitVibe(sec);
     } else {
@@ -881,9 +924,22 @@ export function renderBattleships(root) {
 
   function startOppPayout(sec) {
     if (sec <= 0) return;
-    if (!oppVibeLive()) { ctrlIntensity = 0.8; ctrlPattern = 'steady'; syncPayoutCtrl(); }
+    if (!oppVibeLive()) { ctrlIntensity = 0.8; syncPayoutCtrl(); }
     oppPayoutEnd = Math.max(oppPayoutEnd, Date.now()) + sec * 1000;
     resendCtrl();
+  }
+
+  // A payout was skipped. role = whose payout. A mine edge running alongside carries on;
+  // ending it then stops the toy, as there's no payout left to go back to.
+  function endPayout(role) {
+    if (role === myRole) {
+      if (myPayLeft() <= 0) return;
+      myPayoutEnd = 0;
+      if (!myEdging) haptics.pauseForfeitVibe();
+    } else {
+      oppPayoutEnd = 0;
+    }
+    updateBankUI();
   }
 
   // One or more of MY ships just sank: my whole bank pays out to me.
@@ -905,14 +961,9 @@ export function renderBattleships(root) {
   }
 
   // Opponent adjusting my running payout / mine edge
-  function applyPayoutCtrl(intensity, pattern) {
+  // (pattern/tempo arrive separately as the shared VIBE_MODE_SET / VIBE_TEMPO_SET)
+  function applyPayoutCtrl(intensity) {
     if (myPayLeft() <= 0 && !myEdging) return;
-    const p = ['steady', 'wave', 'pulse'].includes(pattern) ? pattern : 'steady';
-    if (p !== myPayoutPattern) {
-      myPayoutPattern = p;
-      haptics.setWaveVibeMode(false);           // resets the drive pattern so the next call applies
-      if (p !== 'steady') haptics.setDrivePattern(p);
-    }
     myPayoutIntensity = intensity;
     haptics.setForfeitIntensity(intensity);
     updateBankUI();
@@ -1070,48 +1121,32 @@ export function renderBattleships(root) {
             </div>
             <div class="bs-pattern-row">
               <span>Pattern:</span>
-              <div class="mm-rounds-btns" id="bs-pattern-btns">
-                <button class="mm-rounds-btn mm-rounds-selected" data-pat="steady">Steady</button>
-                <button class="mm-rounds-btn ghost" data-pat="wave">Wave</button>
-                <button class="mm-rounds-btn ghost" data-pat="pulse">Pulse</button>
-              </div>
+              ${patternControlsHTML()}
             </div>
           </div>
           <button id="bs-end-btn" style="margin-top:20px;background:var(--warn);color:#fff;">End Game → Lobby</button>
         </div>`;
 
-      let curPattern = 'steady';
       const slider   = contentEl.querySelector('#bs-intensity');
       const pctEl    = contentEl.querySelector('#bs-intensity-pct');
-      const patBtns  = contentEl.querySelector('#bs-pattern-btns');
+      bindPatternControls();
 
-      socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0.8, pattern: 'steady' });
+      socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0.8 });
 
       slider.addEventListener('input', () => {
         const level = slider.value / 100;
         if (pctEl) pctEl.textContent = `${slider.value}%`;
-        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: level, pattern: curPattern });
-      });
-
-      patBtns.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-pat]');
-        if (!btn) return;
-        curPattern = btn.dataset.pat;
-        patBtns.querySelectorAll('[data-pat]').forEach(b => {
-          b.classList.toggle('mm-rounds-selected', b.dataset.pat === curPattern);
-          b.classList.toggle('ghost', b.dataset.pat !== curPattern);
-        });
-        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: slider.value / 100, pattern: curPattern });
+        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: level });
       });
 
       onResultPanic = () => {
         slider.value = 0;
         if (pctEl) pctEl.textContent = '0%';
-        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0, pattern: curPattern });
+        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0 });
       };
 
       contentEl.querySelector('#bs-end-btn').addEventListener('click', () => {
-        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0, pattern: 'steady' });
+        socket.send({ type: MSG.BS_VIBE_CTRL, intensity: 0 });
         socket.send({ type: MSG.BS_END });
         goLobby();
       });
@@ -1414,6 +1449,11 @@ export function renderBattleships(root) {
     if (mineHit) triggerMine('me');
   };
 
+  const onBsSkipPayout = (ev) => {
+    const { target } = ev.detail;
+    if (target === myRole || target === oppRole) endPayout(target);
+  };
+
   // Opponent sank one of my ships and chose keep/swap
   const onBsRoulette = (ev) => {
     if (rPick?.chooser === 'opp') rApplyChoice(!!ev.detail.swap);
@@ -1425,9 +1465,9 @@ export function renderBattleships(root) {
   };
 
   const onBsVibeCtrl = (ev) => {
-    const { intensity, pattern } = ev.detail;
+    const { intensity } = ev.detail;
     // Mid-game: the opponent is steering a payout they earned by sinking my ship.
-    if (!gameOver) { applyPayoutCtrl(intensity, pattern); return; }
+    if (!gameOver) { applyPayoutCtrl(intensity); return; }
     if (iWon) return;
     if (intensity === 0) {
       haptics.stopAll();
@@ -1435,18 +1475,28 @@ export function renderBattleships(root) {
       if (lbl) lbl.textContent = 'Vibe stopped';
       return;
     }
-    // Pattern first so the (re)start uses it. 'pulse' is the Pulse pattern, 'wave' the
-    // player's own chosen pattern, 'steady' flat (pulse used to be treated as wave).
-    haptics.setDrivePattern(['steady', 'pulse', 'wave'].includes(pattern) ? pattern : 'steady');
+    // My current pattern plays (state.vibeModes — the winner changes it live). A stop
+    // clears pattern mode, so re-arm it — but only then: re-arming restarts the pattern
+    // from its first beat, which on every slider move would pin it there.
+    if (!haptics.isWaveVibeMode()) haptics.setWaveVibeMode(true);
     haptics.setForfeitIntensity(intensity);
     // Winner's control lasts up to 10 min. Leftover hit-vibe seconds used to satisfy the
     // "already running" check, so control died as soon as those few seconds ran out.
     const left = haptics.getForfeitSeconds();
     if (left <= 0) haptics.startForfeitVibe(600);
     else if (left < 600) haptics.addForfeitSeconds(600 - left);
-    const lbl = contentEl.querySelector('#bs-vibe-label');
-    if (lbl) lbl.textContent = `${Math.round(intensity * 100)}% intensity · ${pattern}`;
+    resultLabelIntensity = intensity;
+    refreshResultLabel();
   };
+
+  let resultLabelIntensity = 0;
+  function refreshResultLabel() {
+    const lbl = contentEl.querySelector('#bs-vibe-label');
+    if (lbl && resultLabelIntensity > 0) lbl.textContent = `${Math.round(resultLabelIntensity * 100)}% intensity · ${patternText(myRole)}`;
+  }
+  // Pattern/tempo changed (by the opponent's panel or the header bar): refresh my readouts
+  const onVibeModesUpdated = () => { syncPatternControls(); updateBankUI(); refreshResultLabel(); };
+  window.addEventListener('vibe-modes-updated', onVibeModesUpdated);
 
   const onBsEnd = () => { haptics.stopAll(); goLobby(); };
 
@@ -1508,6 +1558,7 @@ export function renderBattleships(root) {
   socket.addEventListener(MSG.BS_END,            onBsEnd);
   socket.addEventListener(MSG.BS_MINE_DONE,      onBsMineDone);
   socket.addEventListener(MSG.BS_ROULETTE,       onBsRoulette);
+  socket.addEventListener(MSG.BS_SKIP_PAYOUT,    onBsSkipPayout);
   socket.addEventListener(MSG.PEER_LEFT,         onPeerLeft);
 
   // ── Keyboard ──────────────────────────────────────────────────────────────
@@ -1542,6 +1593,7 @@ export function renderBattleships(root) {
     if (vibeModeBarInstance) { vibeModeBarInstance.destroy(); vibeModeBarInstance = null; }
     document.removeEventListener('keydown', onKey);
     window.removeEventListener('vibe-panic', onPanic);
+    window.removeEventListener('vibe-modes-updated', onVibeModesUpdated);
     socket.removeEventListener('disconnect',           onDisconnect);
     socket.removeEventListener(MSG.JOINED,            onRejoined);
     socket.removeEventListener(MSG.PEER_RECONNECTED,  onPeerReconnected);
@@ -1554,6 +1606,7 @@ export function renderBattleships(root) {
     socket.removeEventListener(MSG.BS_END,            onBsEnd);
     socket.removeEventListener(MSG.BS_MINE_DONE,      onBsMineDone);
     socket.removeEventListener(MSG.BS_ROULETTE,       onBsRoulette);
+    socket.removeEventListener(MSG.BS_SKIP_PAYOUT,    onBsSkipPayout);
     socket.removeEventListener(MSG.PEER_LEFT,         onPeerLeft);
     document.getElementById('bs-reconn-overlay')?.remove();
     haptics.stopAll();
