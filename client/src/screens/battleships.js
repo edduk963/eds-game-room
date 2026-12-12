@@ -86,7 +86,13 @@ export function renderBattleships(root) {
   const MISS_DEP = (SALVO ? 1 : 2) * MULT;   // Classic: Low 3s · Medium 4s · High 6s
   const HIT_DEP  = 6 * MULT;   // Low 9s · Medium 12s · High 18s
   let myBank = 0, oppBank = 0;
-  let myPayoutSec = 0, oppPayoutSec = 0;              // running payouts (local countdowns)
+  // Running payouts end at a wall-clock time, matching how haptics.js times the toy. A
+  // per-second "--" countdown drifted in a background tab / on a locked phone (timers get
+  // throttled), so the screen disagreed with the toy and a mine edge ending mid-payout
+  // restarted the vibe for stale seconds.
+  let myPayoutEnd = 0, oppPayoutEnd = 0;
+  const myPayLeft  = () => Math.max(0, (myPayoutEnd  - Date.now()) / 1000);
+  const oppPayLeft = () => Math.max(0, (oppPayoutEnd - Date.now()) / 1000);
   let myPayoutIntensity = 0.8, myPayoutPattern = 'steady'; // set on me by the opponent
   let ctrlIntensity = 0.8, ctrlPattern = 'steady';         // what I'm setting on them
   let vibeInterval = null;
@@ -479,8 +485,6 @@ export function renderBattleships(root) {
   function startVibeInterval() {
     if (vibeInterval) clearInterval(vibeInterval);
     vibeInterval = setInterval(() => {
-      if (myPayoutSec  > 0) myPayoutSec--;
-      if (oppPayoutSec > 0) oppPayoutSec--;
       if (mineNotice && Date.now() > mineNotice.until) { mineNotice = null; renderMineBox(); }
       if (rNotes.length && rNotes[0].until < Date.now()) renderRoulette();
       updateBankUI();
@@ -646,12 +650,25 @@ export function renderBattleships(root) {
   }
   function endMyEdge() {
     myEdging = false;
-    if (myPayoutSec > 0) haptics.startForfeitVibe(myPayoutSec); // back to the payout's own end
+    if (myPayLeft() > 0) haptics.startForfeitVibe(myPayLeft()); // back to the payout's own end
     else haptics.stopAll();
   }
   function startOppEdge() {
-    if (oppPayoutSec <= 0) { ctrlIntensity = 0.6; ctrlPattern = 'steady'; syncPayoutCtrl(); }
+    if (oppPayLeft() <= 0) { ctrlIntensity = 0.6; ctrlPattern = 'steady'; syncPayoutCtrl(); }
     oppEdging = true;
+    resendCtrl();
+  }
+
+  // Each side decides on its own whether a new payout/edge starts "fresh" (80% steady) or
+  // joins one already running, and near a payout's end the two can disagree — leaving the
+  // toy steady while my panel shows Wave/Pulse. Re-sending my settings whenever their vibe
+  // starts keeps the toy matching the panel. It goes out after this volley's result
+  // message, so it lands after their client has started the vibe. Skipped once the game is
+  // over (the handler sets gameOver later in the same call) — the result screen takes over.
+  function resendCtrl() {
+    queueMicrotask(() => {
+      if (!gameOver && oppVibeLive()) socket.send({ type: MSG.BS_VIBE_CTRL, intensity: ctrlIntensity, pattern: ctrlPattern });
+    });
   }
 
   // ── Forfeit Roulette ──────────────────────────────────────────────────────
@@ -770,10 +787,10 @@ export function renderBattleships(root) {
     myBankEl.textContent = fmtSec(myBank);
     q('#bs-opp-bank').textContent = fmtSec(oppBank);
 
-    q('#bs-my-vibe').style.display = myPayoutSec > 0 ? '' : 'none';
-    q('#bs-my-vibe-sec').textContent = Math.round(myPayoutSec);
-    q('#bs-opp-vibe').style.display = oppPayoutSec > 0 ? '' : 'none';
-    q('#bs-opp-vibe-sec').textContent = Math.round(oppPayoutSec);
+    q('#bs-my-vibe').style.display = myPayLeft() > 0 ? '' : 'none';
+    q('#bs-my-vibe-sec').textContent = Math.round(myPayLeft());
+    q('#bs-opp-vibe').style.display = oppPayLeft() > 0 ? '' : 'none';
+    q('#bs-opp-vibe-sec').textContent = Math.round(oppPayLeft());
 
     const strokesEl = q('#bs-strokes');
     const lines = [];
@@ -787,25 +804,25 @@ export function renderBattleships(root) {
     if (myEdging && !gameOver) {
       meEl.style.display = '';
       meEl.textContent = `📳 Edging — ${opp} controls the vibe · ${level}`;
-    } else if (myPayoutSec > 0 && !gameOver) {
+    } else if (myPayLeft() > 0 && !gameOver) {
       meEl.style.display = '';
-      meEl.textContent = `📳 Paying out ${fmtSec(myPayoutSec)} — ${opp} is in control · ${level}`;
+      meEl.textContent = `📳 Paying out ${fmtSec(myPayLeft())} — ${opp} is in control · ${level}`;
     } else {
       meEl.style.display = 'none';
     }
 
     const ctrlEl = q('#bs-payout-ctrl');
-    if ((oppPayoutSec > 0 || oppEdging) && !gameOver) {
+    if ((oppPayLeft() > 0 || oppEdging) && !gameOver) {
       ctrlEl.style.display = '';
       q('#bs-ctrl-title').textContent = oppEdging
         ? `💣 ${opp} is edging — you control their vibe`
-        : `💥 Payout — you control ${opp}'s vibe · ${fmtSec(oppPayoutSec)} left`;
+        : `💥 Payout — you control ${opp}'s vibe · ${fmtSec(oppPayLeft())} left`;
     } else {
       ctrlEl.style.display = 'none';
     }
   }
 
-  function oppVibeLive() { return oppPayoutSec > 0 || oppEdging; }
+  function oppVibeLive() { return oppPayLeft() > 0 || oppEdging; }
 
   function syncPayoutCtrl() {
     const slider = contentEl.querySelector('#bs-pay-intensity');
@@ -844,12 +861,12 @@ export function renderBattleships(root) {
 
   // A small taste each time your bank grows — skipped while a payout or edge is running.
   function depositPulse(level, ms) {
-    if (MULT > 0 && myPayoutSec <= 0 && !myEdging && !gameOver) haptics.pulse(level, ms);
+    if (MULT > 0 && myPayLeft() <= 0 && !myEdging && !gameOver) haptics.pulse(level, ms);
   }
 
   function startMyPayout(sec) {
     if (sec <= 0) return;
-    if (myPayoutSec <= 0 && !myEdging) {
+    if (myPayLeft() <= 0 && !myEdging) {
       // Fresh payout starts at the same 80% steady the controller's panel resets to
       myPayoutIntensity = 0.8;
       myPayoutPattern   = 'steady';
@@ -859,13 +876,14 @@ export function renderBattleships(root) {
     } else {
       haptics.addForfeitSeconds(sec);
     }
-    myPayoutSec += sec;
+    myPayoutEnd = Math.max(myPayoutEnd, Date.now()) + sec * 1000;
   }
 
   function startOppPayout(sec) {
     if (sec <= 0) return;
     if (!oppVibeLive()) { ctrlIntensity = 0.8; ctrlPattern = 'steady'; syncPayoutCtrl(); }
-    oppPayoutSec += sec;
+    oppPayoutEnd = Math.max(oppPayoutEnd, Date.now()) + sec * 1000;
+    resendCtrl();
   }
 
   // One or more of MY ships just sank: my whole bank pays out to me.
@@ -888,7 +906,7 @@ export function renderBattleships(root) {
 
   // Opponent adjusting my running payout / mine edge
   function applyPayoutCtrl(intensity, pattern) {
-    if (myPayoutSec <= 0 && !myEdging) return;
+    if (myPayLeft() <= 0 && !myEdging) return;
     const p = ['steady', 'wave', 'pulse'].includes(pattern) ? pattern : 'steady';
     if (p !== myPayoutPattern) {
       myPayoutPattern = p;
@@ -1436,8 +1454,8 @@ export function renderBattleships(root) {
   // Hard Stop reaches both clients (MSG.VIBE_PANIC), so both drop any running payout.
   const onPanic = () => {
     if (onResultPanic) onResultPanic();
-    myPayoutSec = 0;
-    oppPayoutSec = 0;
+    myPayoutEnd = 0;
+    oppPayoutEnd = 0;
     // Hard Stop also ends a mine edge/forfeit on both sides (both clients get the panic)
     myEdging = false;
     oppEdging = false;

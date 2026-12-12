@@ -66,7 +66,8 @@ let _pumpNext = null;        // level waiting to be sent (0 = stop), null = noth
 let _pumpForce = false;      // the queued 0 is a real stop — must reach the toy (see forceStop)
 let _pumpBusy = false;
 let _lastRequested = 0;
-let _settleTimer = null;
+const STOP_REPEAT_MS = [400, 1200, 2500, 4000];
+let _stopRepeatTimers = [];
 
 function sendLevel(level, force = false) {
   _lastRequested = level;
@@ -113,9 +114,16 @@ function stopAllDevices() {
   // flight, and Web Bluetooth rejects a second concurrent GATT write: the stop failed on
   // the toy but the buttplug server had already recorded 0, so the queued stop after it
   // was skipped as "no change" and the toy stayed on.
+  //
+  // The stop is then repeated for ~4s: a pattern's last write, a Bluetooth write that timed
+  // out, or a late command can still land after the first stop and leave the toy running.
+  // Each repeat goes out only while nothing has asked to vibe since (the last level asked
+  // for is still 0), so a vibe that legitimately starts again is never cut off.
   sendLevel(0, true);
-  clearTimeout(_settleTimer);
-  _settleTimer = setTimeout(() => { if (_lastRequested === 0) sendLevel(0, true); }, 400);
+  _stopRepeatTimers.forEach(clearTimeout);
+  _stopRepeatTimers = STOP_REPEAT_MS.map(ms => setTimeout(() => {
+    if (_lastRequested === 0) sendLevel(0, true);
+  }, ms));
 }
 
 // A channel just ended (or a pulse/pattern finished): hand the device back to whatever
@@ -191,12 +199,15 @@ export async function pulse(intensity, durationMs) {
   // Win over any ambient loop (e.g. forfeit vibe) for the pulse's duration, so an
   // explicit pulse is never immediately overwritten by a concurrent 100ms tick.
   missSpikeUntil = performance.now() + durationMs;
-  await vibe(intensity);
+  // Arm the end timer before awaiting: armed after the await, two pulses fired in the same
+  // tick each set stopTimer and the first one leaked — firing early, cutting the second
+  // pulse short (and stopping the toy) while it was still meant to run.
   stopTimer = setTimeout(() => {
     stopTimer = null;
     missSpikeUntil = 0;
     settle();
   }, durationMs);
+  await vibe(intensity);
 }
 
 export function addVibeSeconds(n) {
