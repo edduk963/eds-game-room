@@ -66,8 +66,14 @@ let _pumpNext = null;        // level waiting to be sent (0 = stop), null = noth
 let _pumpForce = false;      // the queued 0 is a real stop — must reach the toy (see forceStop)
 let _pumpBusy = false;
 let _lastRequested = 0;
+// Stop repeats after a real stop. The first always goes out (the original safety net); the
+// later ones only if a vibrate actually reached the toy after the stop was sent — each
+// repeat carries the forceStop nudge, so repeating unconditionally made a stopped toy give
+// a small burst every second or so (felt on the Test Vibe screen at 0).
 const STOP_REPEAT_MS = [400, 1200, 2500, 4000];
 let _stopRepeatTimers = [];
+let _forceStopSentAt = 0;   // when the last forced stop was handed to the devices
+let _vibeLandedAt = 0;      // when the last non-zero vibrate write completed
 
 function sendLevel(level, force = false) {
   _lastRequested = level;
@@ -97,7 +103,12 @@ async function runPump() {
       const force = _pumpForce;
       _pumpNext = null;
       _pumpForce = false;
-      const sends = devices.map(d => (lvl > 0 ? d.vibrate(lvl) : force ? forceStop(d) : d.stop()).catch(() => {}));
+      if (lvl === 0 && force) _forceStopSentAt = performance.now();
+      // A vibrate's completion is tracked even after the timeout below gives up on it: a
+      // write that lands late, after a stop, is exactly what the stop repeats are for.
+      const sends = devices.map(d => (lvl > 0
+        ? d.vibrate(lvl).then(() => { _vibeLandedAt = performance.now(); })
+        : force ? forceStop(d) : d.stop()).catch(() => {}));
       await Promise.race([Promise.all(sends), new Promise(r => setTimeout(r, CMD_TIMEOUT_MS))]);
     }
   } finally {
@@ -115,14 +126,15 @@ function stopAllDevices() {
   // the toy but the buttplug server had already recorded 0, so the queued stop after it
   // was skipped as "no change" and the toy stayed on.
   //
-  // The stop is then repeated for ~4s: a pattern's last write, a Bluetooth write that timed
-  // out, or a late command can still land after the first stop and leave the toy running.
-  // Each repeat goes out only while nothing has asked to vibe since (the last level asked
-  // for is still 0), so a vibe that legitimately starts again is never cut off.
+  // The stop is then re-checked for ~4s: a pattern's last write or a Bluetooth write that
+  // timed out can still land after the first stop and leave the toy running. The first
+  // repeat always goes out; the later ones only if a vibrate landed after the stop. None go
+  // out once something has asked to vibe again, so a new vibe is never cut off.
   sendLevel(0, true);
   _stopRepeatTimers.forEach(clearTimeout);
-  _stopRepeatTimers = STOP_REPEAT_MS.map(ms => setTimeout(() => {
-    if (_lastRequested === 0) sendLevel(0, true);
+  _stopRepeatTimers = STOP_REPEAT_MS.map((ms, i) => setTimeout(() => {
+    if (_lastRequested !== 0) return;
+    if (i === 0 || _vibeLandedAt > _forceStopSentAt) sendLevel(0, true);
   }, ms));
 }
 
