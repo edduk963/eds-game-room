@@ -14,14 +14,15 @@ const ROUNDS = [
   { loser: 'other' },                                                               // strip — other naked
   { loser: 'other', card: 'Edge {d3} times in a row.' },
   { loser: 'ed',    card: 'Edge with your eyes closed' },
-  { loser: 'other', card: 'Dildo in until your next loss.' },
   { loser: 'other', card: 'The Down Payment:' },
+  { loser: 'other', card: 'The Long Saddle:' },
   { loser: 'ed',    card: '15 seconds of vibe — the other player controls the intensity.' },
   { loser: 'ed',    card: 'Edge {d3} times in a row.' },
-  { loser: 'other', card: 'Owed after the game: 30 minutes of vibe for both of you' },
+  { loser: 'other', card: 'Owed after the game: 30 minutes of vibe with you in control' },
   { loser: 'other', card: 'The Down Payment:' },
   { loser: 'ed',    card: 'The Down Payment:' },
-  { loser: 'other', card: 'The Relay:' },
+  { loser: 'ed',    card: 'The Echo:' },
+  { loser: 'other', card: 'The Relay: You cum, but collect your cum. Then the other player cums, then you cum again — each of you controls the other\'s vibe while they finish. If you fail to cum a second time, you must eat what you collected.' },
 ];
 
 function findCard(text) {
