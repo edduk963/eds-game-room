@@ -33,6 +33,19 @@ import {
 } from '../client/src/game/conquestGame.js';
 import { makeRng as cqMakeRng } from '../client/src/game/seededRng.js';
 import { createWildcardGame, wcAction, wcView, wcDispose } from './wildcard.js';
+import { createHiloGame, hiloAction, hiloView, hiloDispose } from './hilo.js';
+
+// Hi-Lo v2 (2-player) is server-authoritative: only the dealer's view carries the next card.
+function hiloSendView(s, role) {
+  const sock = s[role]?.socket;
+  if (!s.hilo || !sock || sock.readyState !== 1) return;
+  sock.send(JSON.stringify({ type: 'hilo_state', view: hiloView(s.hilo, role) }));
+}
+function hiloPushAll(s) {
+  for (const r of ['host', 'guest', 'guest2']) hiloSendView(s, r);
+}
+const cleanLines = (arr, max = 100) => (Array.isArray(arr)
+  ? arr.filter(c => typeof c === 'string').map(c => c.slice(0, 240)).slice(0, max) : []);
 
 // Wildcard: map a socket role to its seat ('P' Planner / 'W' Wildcard / null spectator).
 function wcWho(s, role) {
@@ -190,6 +203,7 @@ wss.on('connection', (ws) => {
       }
       broadcast(s, lobbySnapshot(s));
       if (s.wc && s.status === 'playing') wcSendView(s, role);
+      if (s.hilo && s.status === 'playing') hiloSendView(s, role);
       return;
     }
 
@@ -364,9 +378,25 @@ wss.on('connection', (ws) => {
           },
         });
       }
+      if (s.hilo) { hiloDispose(s.hilo); s.hilo = null; }
+      const hiloLoadedPots = !!msg.hiloLoadedPots;
+      const hiloLastOrders = msg.hiloLastOrders !== false;
+      const hiloForfeitLines = cleanLines(msg.hiloForfeitLines);
+      if (gameType === 'hilo' && playerCount === 2) {
+        const sess = s;
+        s.hilo = createHiloGame({
+          roles: ['host', 'guest'],
+          names: { host: s.host?.name || 'Host', guest: s.guest?.name || 'Guest' },
+          lives: [3, 5, 7].includes(hiloLives) ? hiloLives : 5,
+          loadedPots: hiloLoadedPots,
+          lastOrders: hiloLastOrders,
+          forfeitLines: hiloForfeitLines,
+          hooks: { onChange: () => hiloPushAll(sess) },
+        });
+      }
       s.edgeMode = edgeMode;
       const guest2Name = s.guest2?.name ?? (cqBotEnabled ? 'Computer' : null);
-      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, bsTurns, bsMines, bsRoulette, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
+      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, hiloLoadedPots, hiloLastOrders, hiloForfeitLines, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, bsTurns, bsMines, bsRoulette, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
       return;
     }
 
@@ -434,6 +464,9 @@ wss.on('connection', (ws) => {
         hiloVibeRamp: [10, 15, 20].includes(msg.hiloVibeRamp) ? msg.hiloVibeRamp : 10,
         hiloLives: Number.isInteger(msg.hiloLives) && msg.hiloLives >= 1 && msg.hiloLives <= 10 ? msg.hiloLives : 3,
         hiloVibeTarget: ['both', 'highest_lives', 'random'].includes(msg.hiloVibeTarget) ? msg.hiloVibeTarget : 'both',
+        hiloLoadedPots: !!msg.hiloLoadedPots,
+        hiloLastOrders: msg.hiloLastOrders !== false,
+        hiloForfeitLines: cleanLines(msg.hiloForfeitLines),
         stlDifficulty: ['easy', 'normal', 'hard'].includes(msg.stlDifficulty) ? msg.stlDifficulty : 'normal',
         stlForfeitCards: Array.isArray(msg.stlForfeitCards) ? msg.stlForfeitCards.filter(c => typeof c === 'string').map(c => c.slice(0, 32)).slice(0, 10) : [],
         soDifficulty: ['beginner', 'experienced'].includes(msg.soDifficulty) ? msg.soDifficulty : 'beginner',
@@ -1309,6 +1342,24 @@ wss.on('connection', (ws) => {
       if (!who) return;
       const err = wcAction(s.wc, who, msg);
       if (err && msg.action !== 'remote_level') ws.send(JSON.stringify({ type: 'wc_error', error: err }));
+      return;
+    }
+
+    // ── Hi-Lo v2 (server-authoritative) ─────────────────────────────────────
+    if (msg.type === 'hilo_sync') {
+      hiloSendView(s, role);
+      return;
+    }
+    if (msg.type === 'hilo_action') {
+      if (!s.hilo) return;
+      if (msg.action === 'leave') {
+        hiloDispose(s.hilo);
+        s.hilo = null;
+        broadcast(s, { type: 'hilo_closed', from: role });
+        return;
+      }
+      const err = hiloAction(s.hilo, role, msg);
+      if (err) ws.send(JSON.stringify({ type: 'hilo_error', error: err }));
       return;
     }
 

@@ -30,6 +30,9 @@ export const state = {
   hiloVibeRamp: 10,
   hiloLives: 3,
   hiloVibeTarget: 'both',
+  hiloLoadedPots: false,
+  hiloLastOrders: true,
+  hiloForfeitLines: [],
   stlDifficulty: 'normal',
   stlForfeitCards: ['truth', 'dare', 'control', 'strip', 'drink', 'surrender'],
   soDifficulty: 'beginner',
@@ -109,6 +112,9 @@ export function reset() {
   state.hiloVibeRamp = 10;
   state.hiloLives = 3;
   state.hiloVibeTarget = 'both';
+  state.hiloLoadedPots = false;
+  state.hiloLastOrders = true;
+  state.hiloForfeitLines = [];
   state.stlDifficulty = 'normal';
   state.stlForfeitCards = ['truth', 'dare', 'control', 'strip', 'drink', 'surrender'];
   state.soDifficulty = 'beginner';

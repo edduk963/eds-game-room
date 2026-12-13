@@ -48,6 +48,12 @@ export const MSG = {
   HILO_VIBE_STOP: 'hilo_vibe_stop',
   HILO_WAVE_MODE: 'hilo_wave_mode',
   HILO_FORFEIT_CHOICE: 'hilo_forfeit_choice',
+  // Hi-Lo v2 (server-authoritative, 2-player)
+  HILO_SYNC:   'hilo_sync',
+  HILO_ACTION: 'hilo_action',
+  HILO_STATE:  'hilo_state',
+  HILO_ERROR:  'hilo_error',
+  HILO_CLOSED: 'hilo_closed',
   STL_ACTION: 'stl_action',
   STL_NEW_SEED: 'stl_new_seed',
   STL_REMOTE_INTENSITY: 'stl_remote_intensity',

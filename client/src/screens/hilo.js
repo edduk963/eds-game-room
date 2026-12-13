@@ -1,1099 +1,555 @@
+// Hi-Lo v2 "Push Your Luck" (2-player) — see HILO_V2.md.
+//
+// The server (server/hilo.js) deals the cards and owns the game, because the dealer sees
+// the next card and the guesser mustn't. This screen renders the view the server sends
+// (MSG.HILO_STATE) and sends actions (MSG.HILO_ACTION). Local-only concerns: driving my
+// own device for the vibes aimed at me, Space to escape, and UI.
+// 3-player games still run v1 (hiloClassic.js).
+
 import { socket } from '../net/socket.js';
 import { state } from '../state.js';
 import { navigate } from '../main.js';
 import { MSG } from '../shared/messages.js';
 import * as haptics from '../haptics.js';
-import { makeRng, rngInt } from '../game/seededRng.js';
-import {
-  buildDeck, computeVibeDurationMs, buildPowerUpMap, pickStartingRole,
-  buildCycleRngs, POWER_UP_LABELS, RED_SUITS,
-} from '../game/hiloGame.js';
 import { initVibeModeBar } from '../vibeModeBar.js';
 
-export function renderHilo(root) {
-  const myRole      = state.role;
-  const playerCount = state.playerCount || 2;
-  const playerRoles = playerCount === 3 ? ['host', 'guest', 'guest2'] : ['host', 'guest'];
-  const playerNames = {
-    host:   state.hostName   || 'Host',
-    guest:  state.guestName  || 'Guest',
-    guest2: state.guest2Name || 'Player 3',
-  };
-  const myName  = playerNames[myRole];
-  const oppName = playerCount === 2
-    ? (myRole === 'host' ? playerNames.guest : playerNames.host)
-    : null;
+const RED = new Set(['♥', '♦']);
+const VIBE_LABEL = {
+  pot: '💰 Banked pot',
+  backfire: '↩ Backfire',
+  caught: '🤥 Caught lying',
+  snap: '💥 Snap',
+};
+const UNTIL_LABEL = {
+  bank: 'until you bank', miss: 'until you miss', seven: 'until a 7 shows', snap: 'until the next Snap',
+  game: 'rest of the game', guess: 'until your next guess', claim: 'until your next claim',
+  pot: 'until your next pot', manual: 'tick off when done',
+};
 
-  // ── Seeded RNG ──────────────────────────────────────────────────────────────
-  const starterRng = makeRng(state.seed);
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
 
-  // Both clients use same RNG to resolve mode (identical result guaranteed)
-  let effectiveCycles;
-  const rawMode = state.hiloMode || 'submission';
-  if (rawMode === 'fixed') {
-    effectiveCycles = state.hiloCycles === 0 ? rngInt(starterRng, 1, 6) : (state.hiloCycles || 1);
-  } else if (rawMode === 'random') {
-    effectiveCycles = starterRng() < 0.5 ? Infinity : rngInt(starterRng, 1, 6);
-  } else {
-    effectiveCycles = Infinity; // submission
-  }
-
-  const vibeRampStep = (state.hiloVibeRamp || 10) / 100;
-  const actualDeckSize = (state.hiloDeckSize === 0)
-    ? rngInt(starterRng, 1, 6)
-    : (state.hiloDeckSize || 1);
-  const cardCount = actualDeckSize * 52;
-
-  // ── Game state ──────────────────────────────────────────────────────────────
-  let cycleCount = 0;
-  let { deckRng, puRng } = buildCycleRngs(state.seed, cycleCount);
-  let deck       = buildDeck(deckRng, actualDeckSize);
-  let powerUpMap = buildPowerUpMap(puRng, cardCount);
-
-  let currentRole = pickStartingRole(starterRng);
-  let cardIndex   = 0;
-  let phase       = 'playing'; // 'playing' | 'roundEnd' | 'forfeit' | 'gameOver'
-
-  const initialLives    = state.hiloLives || 3;
-  const vibeTargetMode  = state.hiloVibeTarget || 'both';
-
-  const lives    = { host: initialLives, guest: initialLives, guest2: initialLives };
-  const points   = { host: 0, guest: 0, guest2: 0 };
-  const powerUps = { host: [], guest: [], guest2: [] };
-
-  // Per-turn effects (reset on turn switch or round end)
-  let vibeIntensity    = 0;
-  let vibeCountdown    = 0;
-  let vibeCountdownTimer = null;
-  let vibeTargets      = []; // roles currently being vibed
-  const spacePauseUntil = { host: 0, guest: 0, guest2: 0 }; // wall-clock timestamp when each player's spacebar pause expires
-  let doubleTimeQueued = false;
-  let allOrNothingActive = false;
-  let freezeActive     = false;
-  let peekVisible      = false;
-  let chainActive      = false;
-  let mirrorActive     = false;
-  const shielded       = { host: false, guest: false, guest2: false };
-
-  // Play-again handshake (all players)
-  const playAgainAnswers = {};
-
-  // Wave mode (host-controlled, affects all players)
-  let waveModeEnabled = false;
-
-  // Inter-round forfeit
-  let forfeitType = null; // 'edge' | 'vibe'
-  let edgingRoles = [];
-  const vibeStopAcks = new Set();
-
-  // ── Helpers ──────────────────────────────────────────────────────────────────
-  const getLives    = (role) => lives[role] ?? 0;
-  const setLives    = (role, val) => { lives[role] = Math.max(0, val); };
-  const getMyLives  = () => getLives(myRole);
-  const getMyPts    = () => points[myRole];
-  const getMyPU     = () => powerUps[myRole];
-  const isMyTurn    = () => currentRole === myRole;
-  const amVibing    = () => vibeTargets.includes(myRole) && phase === 'playing' && vibeCountdown > 0;
-
-  function computeVibeTargets() {
-    const now = Date.now();
-    // Non-guessers who are not currently in a spacebar pause window
-    const eligible = playerRoles.filter(r => r !== currentRole && now >= spacePauseUntil[r]);
-    if (eligible.length === 0) return [];
-    if (playerCount === 2 || vibeTargetMode === 'both') return eligible;
-    if (vibeTargetMode === 'highest_lives') {
-      const maxLives = Math.max(...eligible.map(r => getLives(r)));
-      return eligible.filter(r => getLives(r) === maxLives);
-    }
-    if (vibeTargetMode === 'random') {
-      const h = ((state.seed ^ (cycleCount * 0x9e3779b9 | 0)) ^ (cardIndex * 0x517cc1b7 | 0)) >>> 0;
-      if (eligible.length === 1) return eligible;
-      const pick = h % 3;
-      if (pick === 0) return [eligible[0]];
-      if (pick === 1) return [eligible[1]];
-      return eligible;
-    }
-    return eligible;
-  }
-
-  // ── HTML ────────────────────────────────────────────────────────────────────
-  root.innerHTML = `
-    <div class="hilo-root" id="hilo-root">
-      <div class="hilo-header">
-        <button class="ghost" id="hilo-leave" style="padding:6px 14px;font-size:13px;">← Leave</button>
-        <div class="hilo-scorebar" id="hilo-scorebar"></div>
-        <button id="hilo-vibe-btn" class="ghost" style="font-size:13px;padding:6px 12px;">${haptics.isConnected() ? '📳' : 'Connect Vibe'}</button>
-        ${myRole === 'host' ? `<button id="hilo-wave-btn" class="ghost" style="font-size:13px;padding:6px 12px;" title="Toggle vibe variation for all players">〰 Variation: Off</button>` : ''}
-      </div>
-      <div id="hilo-disconnect-wrap"></div>
-
-      <div class="hilo-arena" id="hilo-arena">
-        <div class="hilo-deck-col">
-          <div class="hilo-card hilo-card-back" id="hilo-deck-back">
-            <span id="hilo-deck-count" class="hilo-deck-count">${cardCount}</span>
-          </div>
-          <div class="hilo-deck-label">Deck</div>
-        </div>
-        <div class="hilo-card-col">
-          <div id="hilo-current-card" class="hilo-card-slot"></div>
-          <div id="hilo-peek-slot" style="display:none;">
-            <div class="hilo-peek-label">NEXT (Peek)</div>
-            <div id="hilo-peek-card" class="hilo-card-slot"></div>
-          </div>
-        </div>
-      </div>
-
-      <div id="hilo-turn-label" class="hilo-turn-label"></div>
-      <div id="hilo-feedback" class="hilo-feedback"></div>
-
-      <div id="hilo-guess-btns" class="hilo-guess-btns" style="display:none;">
-        <button id="hilo-higher" class="hilo-guess-btn hilo-higher">▲ Higher</button>
-        <button id="hilo-lower"  class="hilo-guess-btn hilo-lower">▼ Lower</button>
-      </div>
-
-      <div id="hilo-spacebar-hint" class="hilo-spacebar-hint" style="display:none;">
-        Press <kbd>SPACE</kbd> to pause your vibe for 30s — costs 1 life
-      </div>
-      <div id="hilo-freeze-notice" class="hilo-freeze-notice" style="display:none;">
-        ❄️ Frozen — spacebar disabled this round
-      </div>
-      <div id="hilo-vibe-indicator" class="hilo-vibe-indicator" style="display:none;"></div>
-      <div id="hilo-vibe-targets" class="hilo-vibe-indicator" style="display:none;font-size:12px;color:var(--muted);margin-top:2px;"></div>
-
-      <div id="hilo-powerups" class="hilo-powerups"></div>
-
-      <div class="hilo-submit-row">
-        <button class="ghost" id="hilo-submit-btn" style="font-size:13px;padding:8px 16px;">Tap Out</button>
-      </div>
-
-      <div id="hilo-status-bar" class="hilo-status-bar"></div>
+function cardHtml(c, extra = '') {
+  if (!c) return `<div class="hilo-card hilo-card-back hl2-card ${extra}"><span class="hl2-q">?</span></div>`;
+  const red = RED.has(c.suit) ? ' hilo-card-red' : '';
+  return `
+    <div class="hilo-card hl2-card${red} ${extra}">
+      <div class="hilo-card-corner">${c.name}<br>${c.suit}</div>
+      <div class="hilo-card-center">${c.suit}</div>
+      <div class="hilo-card-corner hilo-card-corner-br">${c.name}<br>${c.suit}</div>
     </div>`;
+}
 
-  const vibeModeBarInstance = initVibeModeBar(root.querySelector('.hilo-header'));
+const fmtS = (n) => `${(Math.round(n * 10) / 10).toFixed(1)}s`;
+const pct = (x) => `${Math.round(x * 100)}%`;
 
-  // ── Card renderers ──────────────────────────────────────────────────────────
-  function cardHtml(card) {
-    const red = RED_SUITS.has(card.suit) ? ' hilo-card-red' : '';
-    return `
-      <div class="hilo-card${red}">
-        <div class="hilo-card-corner">${card.name}<br>${card.suit}</div>
-        <div class="hilo-card-center">${card.suit}</div>
-        <div class="hilo-card-corner hilo-card-corner-br">${card.name}<br>${card.suit}</div>
-      </div>`;
+export function renderHilo(root) {
+  const names = {
+    host: state.hostName || 'Host',
+    guest: state.guestName || 'Guest',
+  };
+  const nm = (r) => esc(names[r] || r);
+
+  let view = null;
+  let viewAt = 0;
+  let errMsg = '';
+  let errTimer = null;
+  let closedBy = null;
+  let peerGone = false;
+  let seenInstants = new Set();
+  let suppressed = new Set();   // vibe ids silenced locally by the hard stop
+  let driving = null;           // { key, level } — what my device is running
+  let overPlayed = false;
+
+  const me = () => view?.you || state.role;
+  const opp = () => (me() === 'host' ? 'guest' : 'host');
+  const send = (action, extra = {}) => socket.send({ type: MSG.HILO_ACTION, action, ...extra });
+  const msLeft = (ms) => Math.max(0, viewAt + ms - Date.now());
+
+  root.innerHTML = `
+    <div class="hl2" id="hl2">
+      <div class="hilo-header hl2-header">
+        <button class="ghost" id="hl2-leave" style="padding:6px 14px;font-size:13px;">← Leave</button>
+        <div class="hl2-title">Hi-Lo <span>Push Your Luck</span></div>
+        <button id="hl2-vibe-btn" class="ghost" style="font-size:13px;padding:6px 12px;">${haptics.isConnected() ? '📳 Connected' : 'Connect Vibe'}</button>
+      </div>
+      <div id="hl2-disc"></div>
+      <div id="hl2-main"><p style="color:var(--muted);text-align:center">Dealing…</p></div>
+    </div>
+    <style>${CSS}</style>`;
+
+  const vibeModeBarInstance = initVibeModeBar(root.querySelector('.hl2-header'), { prepend: false });
+  const mainEl = root.querySelector('#hl2-main');
+
+  // ── Haptics ────────────────────────────────────────────────────────────────
+
+  function myVibes() {
+    if (!view) return [];
+    return view.vibes.filter(v => v.targets[me()]?.state === 'on' && !suppressed.has(v.id) && msLeft(v.endsInMs) > 0);
   }
 
-  function livesHtml(n) {
-    if (n <= 0) return '<span style="color:var(--warn)">✗</span>';
-    return '♥'.repeat(Math.min(n, 10));
-  }
-
-  // ── renderState ─────────────────────────────────────────────────────────────
-  function renderState() {
-    renderStatusBar();
-    if (phase !== 'playing') return;
-
-    const sb = document.getElementById('hilo-scorebar');
-    if (sb) {
-      if (playerCount === 2) {
-        const oppRole2 = myRole === 'host' ? 'guest' : 'host';
-        sb.innerHTML =
-          `<span class="hilo-score-me">${escapeHtml(myName)} ${livesHtml(getMyLives())} <strong>${getMyPts()}pts</strong></span>` +
-          `<span class="hilo-score-sep">vs</span>` +
-          `<span class="hilo-score-opp"><strong>${points[oppRole2]}pts</strong> ${livesHtml(getLives(oppRole2))} ${escapeHtml(playerNames[oppRole2])}</span>`;
-      } else {
-        sb.innerHTML = playerRoles.map(r => {
-          const isGuesser = r === currentRole;
-          const cls = r === myRole ? 'hilo-score-me' : 'hilo-score-opp';
-          return `<span class="${cls}">${isGuesser ? '🎯 ' : ''}${escapeHtml(playerNames[r])} ${livesHtml(getLives(r))} <strong>${points[r]}pts</strong></span>`;
-        }).join('<span class="hilo-score-sep">·</span>');
-      }
-    }
-
-    const remaining = deck.length - cardIndex;
-    const dcEl = document.getElementById('hilo-deck-count');
-    if (dcEl) dcEl.textContent = remaining;
-
-    const ccEl = document.getElementById('hilo-current-card');
-    if (ccEl && cardIndex < deck.length) ccEl.innerHTML = cardHtml(deck[cardIndex]);
-
-    const peekSlot = document.getElementById('hilo-peek-slot');
-    const peekCard = document.getElementById('hilo-peek-card');
-    if (peekSlot && peekCard) {
-      const showPeek = peekVisible && isMyTurn() && cardIndex + 1 < deck.length;
-      peekSlot.style.display = showPeek ? 'block' : 'none';
-      if (showPeek) peekCard.innerHTML = cardHtml(deck[cardIndex + 1]);
-    }
-
-    const tl = document.getElementById('hilo-turn-label');
-    if (tl) {
-      if (isMyTurn()) {
-        tl.textContent = allOrNothingActive
-          ? 'Your turn ⚡ All or Nothing active!'
-          : 'Your turn — Higher or Lower?';
-        tl.className = 'hilo-turn-label hilo-turn-me';
-      } else {
-        const guesserName = escapeHtml(playerNames[currentRole]);
-        tl.textContent = allOrNothingActive
-          ? `${guesserName}'s turn ⚡ All or Nothing!`
-          : `${guesserName}'s turn`;
-        tl.className = 'hilo-turn-label hilo-turn-opp';
-      }
-    }
-
-    const gbtns = document.getElementById('hilo-guess-btns');
-    if (gbtns) gbtns.style.display = (isMyTurn() && !mirrorActive) ? 'flex' : 'none';
-
-    const sbHint = document.getElementById('hilo-spacebar-hint');
-    if (sbHint) {
-      if (mirrorActive && vibeTargets.includes(myRole)) {
-        sbHint.style.display = 'block';
-        sbHint.innerHTML = 'Press <kbd>SPACE</kbd> to break the mirror for everyone — costs 1 life';
-      } else if (amVibing() && getMyLives() > 0 && !freezeActive) {
-        sbHint.style.display = 'block';
-        sbHint.innerHTML = 'Press <kbd>SPACE</kbd> to pause your vibe for 30s — costs 1 life';
-      } else {
-        sbHint.style.display = 'none';
-      }
-    }
-
-    const fNotice = document.getElementById('hilo-freeze-notice');
-    if (fNotice) fNotice.style.display = (amVibing() && freezeActive && !mirrorActive) ? 'block' : 'none';
-
-    // 3-player: show who's currently being vibed (non-me targets)
-    const vibeRoleInfo = document.getElementById('hilo-vibe-targets');
-    if (vibeRoleInfo && playerCount === 3 && vibeTargets.length > 0 && phase === 'playing') {
-      const names = vibeTargets.map(r => escapeHtml(playerNames[r])).join(' & ');
-      vibeRoleInfo.textContent = `Vibing: ${names}`;
-      vibeRoleInfo.style.display = 'block';
-    } else if (vibeRoleInfo) {
-      vibeRoleInfo.style.display = 'none';
-    }
-
-    updateVibeDisplay();
-
-    renderPowerUps();
-  }
-
-  function renderPowerUps() {
-    const el = document.getElementById('hilo-powerups');
-    if (!el) return;
-
-    let html = '';
-    const myPU = getMyPU();
-
-    if (myPU.length > 0) {
-      html += `<div class="hilo-pu-section"><div class="hilo-pu-label">Your power-ups</div><div class="hilo-pu-btns" id="hilo-my-pu-btns">`;
-      myPU.forEach((pu, idx) => {
-        const ok = isPowerUpUsable(pu.type);
-        html += `<button class="hilo-pu-btn${ok ? '' : ' hilo-pu-disabled'}" data-pu-idx="${idx}" data-pu-type="${pu.type}" ${ok ? '' : 'disabled'} title="${escapeHtml(puTooltip(pu.type))}">${escapeHtml(POWER_UP_LABELS[pu.type])}</button>`;
-      });
-      html += `</div></div>`;
-    }
-
-    for (const r of playerRoles.filter(r => r !== myRole)) {
-      const oppPU = powerUps[r];
-      if (oppPU.length > 0) {
-        html += `<div class="hilo-pu-section"><div class="hilo-pu-label" style="color:var(--muted)">${escapeHtml(playerNames[r])}: ${oppPU.map(p => escapeHtml(POWER_UP_LABELS[p.type])).join(', ')}</div></div>`;
-      }
-    }
-
-    el.innerHTML = html;
-
-    document.getElementById('hilo-my-pu-btns')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-pu-idx]');
-      if (!btn || btn.disabled) return;
-      usePowerUp(btn.dataset.puType, parseInt(btn.dataset.puIdx, 10));
-    });
-  }
-
-  // Parameterized so the same turn/phase rules can validate a *remote* powerup
-  // use (applyPowerUpUse) as well as gating the local player's own buttons.
-  function isPowerUpUsableBy(type, r) {
-    if (phase !== 'playing') return false;
-    const myTurn = r === currentRole;
-    if (type === 'freeLife')      return true;
-    if (type === 'doubleTime')    return myTurn && !doubleTimeQueued;
-    if (type === 'allOrNothing')  return myTurn && !allOrNothingActive;
-    if (type === 'peek')          return myTurn && !peekVisible && cardIndex + 1 < deck.length;
-    if (type === 'skip')          return myTurn && cardIndex + 1 < deck.length;
-    if (type === 'freeze')        return myTurn && !freezeActive && vibeTargets.length > 0;
-    if (type === 'surge')         return myTurn;
-    if (type === 'chain')         return myTurn && playerCount === 3 && !chainActive;
-    if (type === 'maxIntensity')  return myTurn && vibeCountdown > 0 && vibeTargets.length > 0;
-    if (type === 'shield')        return !shielded[r];
-    if (type === 'mirror')        return !myTurn && vibeCountdown > 0 && !mirrorActive;
-    if (type === 'deflect')       return !myTurn && vibeCountdown > 0 && vibeTargets.includes(r);
-    return false;
-  }
-  function isPowerUpUsable(type) { return isPowerUpUsableBy(type, myRole); }
-
-  function puTooltip(type) {
-    return {
-      doubleTime:   'Before your next guess — doubles vibe duration if correct',
-      freeLife:     'Gain an extra life immediately',
-      allOrNothing: 'If a viber presses spacebar, they lose ALL lives (stays active until wrong guess)',
-      peek:         'Reveal the next card — guarantees a correct guess',
-      skip:         'Skip this card without penalty or mistake',
-      freeze:       'Vibers cannot press spacebar for the rest of this round',
-      surge:        'Instantly add 10× the current card\'s value in seconds to the vibe',
-      chain:        '3P: when one viber presses spacebar, the others each lose a life too (whole round)',
-      maxIntensity: 'Instantly set vibe intensity to 100% for all vibers',
-      shield:       'Your next spacebar press costs 0 lives — absorbs any penalty including All or Nothing',
-      mirror:       'Sync all vibers to the same countdown, guessing pauses — anyone pressing spacebar stops the vibe for everyone (costs 1 life)',
-      deflect:      'Transfer your remaining vibe time to the guesser and take control — you become the guesser',
-    }[type] || '';
-  }
-
-  function renderStatusBar() {
-    const el = document.getElementById('hilo-status-bar');
-    if (!el) return;
-    const now = Date.now();
-    const cells = playerRoles.map(r => {
-      const isGuesser = r === currentRole && phase === 'playing';
-      const isVibeTarget = vibeTargets.includes(r) && vibeCountdown > 0 && phase === 'playing';
-      const pauseRemaining = Math.max(0, (spacePauseUntil[r] - now) / 1000);
-      const isPaused = pauseRemaining > 0 && phase === 'playing';
-      const isMe = r === myRole;
-      let vibeInfo = '';
-      if (isPaused) {
-        vibeInfo = `<span class="hilo-sb-paused">Paused ${pauseRemaining.toFixed(0)}s</span>`;
-      } else if (isVibeTarget) {
-        const pct = Math.round(vibeIntensity * 100);
-        const secs = vibeCountdown.toFixed(1);
-        vibeInfo = `<span class="hilo-sb-vibe">${pct}% · ${secs}s</span>`;
-      }
-      const nameCls = isMe ? 'hilo-sb-name-me' : 'hilo-sb-name-opp';
-      return `
-        <div class="hilo-sb-cell${isGuesser ? ' hilo-sb-guesser' : ''}">
-          <span class="${nameCls}">${isGuesser ? '🎯 ' : ''}${escapeHtml(playerNames[r])}</span>
-          <span class="hilo-sb-lives">${livesHtml(getLives(r))}</span>
-          ${vibeInfo}
-        </div>`;
-    }).join('');
-    el.innerHTML = cells;
-  }
-
-  // ── Vibe helpers ─────────────────────────────────────────────────────────────
-  // Bring my device's forfeit channel in line with the shared countdown: top it up to
-  // what's left rather than adding the whole remainder on top (Mirror used to double the
-  // time for anyone already vibing), and give a player who rejoins the targets mid-way
-  // the full remaining time instead of just the latest card's seconds.
-  function syncMyVibe() {
-    if (!vibeTargets.includes(myRole) || !haptics.isConnected() || vibeCountdown <= 0) return;
-    haptics.setForfeitIntensity(vibeIntensity || 0.5);
-    const have = haptics.getForfeitSeconds();
-    if (vibeCountdown > have + 0.05) haptics.addForfeitSeconds(vibeCountdown - have);
-  }
-
-  let vibeLastTickAt = 0;
-  function addVibeSeconds(secs) {
-    vibeCountdown += secs;
-    if (!vibeCountdownTimer) {
-      vibeLastTickAt = performance.now();
-      vibeCountdownTimer = setInterval(() => {
-        // Wall-clock countdown — a background tab fires this ~1×/s, not 10×/s.
-        const t = performance.now();
-        vibeCountdown = Math.max(0, vibeCountdown - (t - vibeLastTickAt) / 1000);
-        vibeLastTickAt = t;
-        if (vibeCountdown <= 0) {
-          vibeTargets  = [];
-          mirrorActive = false;
-          clearInterval(vibeCountdownTimer);
-          vibeCountdownTimer = null;
-          renderState();
-        }
-        updateVibeDisplay();
-      }, 100);
-    }
-    if (vibeTargets.includes(myRole) && haptics.isConnected()) {
-      if (!haptics.isForfeitActive()) haptics.setWaveVibeMode(waveModeEnabled);
-      syncMyVibe();
-    }
-  }
-
-  function addVibeForCard(cardValue, durationMult) {
-    addVibeSeconds(computeVibeDurationMs(cardValue) / 1000 * (durationMult || 1));
-  }
-
-  function stopHiloVibe() {
-    vibeCountdown = 0;
-    vibeTargets   = [];
-    mirrorActive  = false;
-    for (const r of playerRoles) spacePauseUntil[r] = 0;
-    if (vibeCountdownTimer) { clearInterval(vibeCountdownTimer); vibeCountdownTimer = null; }
-    haptics.stopAll();
-  }
-
-  let pauseDisplayInterval = null;
-
-  function updateVibeDisplay() {
-    renderStatusBar();
-    const viEl = document.getElementById('hilo-vibe-indicator');
-    if (!viEl) return;
-    const now = Date.now();
-    const pauseRemaining = Math.max(0, (spacePauseUntil[myRole] - now) / 1000);
-    const isPaused = pauseRemaining > 0;
-
-    if (isPaused && phase === 'playing') {
-      viEl.style.display = 'block';
-      viEl.textContent = `Vibe paused — ${pauseRemaining.toFixed(0)}s left`;
-      viEl.style.color = 'var(--muted)';
-      // Keep display updating while paused even if vibeCountdown is 0
-      if (!pauseDisplayInterval) {
-        pauseDisplayInterval = setInterval(() => {
-          const rem = Math.max(0, (spacePauseUntil[myRole] - Date.now()) / 1000);
-          if (rem <= 0) { clearInterval(pauseDisplayInterval); pauseDisplayInterval = null; }
-          updateVibeDisplay();
-        }, 500);
-      }
+  function startDrive(mine, key, level, secs) {
+    haptics.pauseForfeitVibe();
+    const sharedV = mine.find(v => v.shared);
+    if (sharedV) {
+      // Snap / Mirror: both devices run the same pattern from the same seed.
+      const owner = view.roles[0];
+      haptics.setSharedPattern(state.vibeModes?.[owner] || 'random', sharedV.seed, state.vibeTempo?.[owner] || 1);
     } else {
-      if (pauseDisplayInterval) { clearInterval(pauseDisplayInterval); pauseDisplayInterval = null; }
-      if (vibeCountdown > 0 && phase === 'playing') {
-        viEl.style.display = 'block';
-        const secs = vibeCountdown.toFixed(1);
-        const pct = Math.round(vibeIntensity * 100);
-        if (amVibing()) {
-          viEl.textContent = `Vibe ${pct}% — ${secs}s remaining`;
-          viEl.style.color = vibeIntensity >= 0.8 ? 'var(--warn)' : 'var(--accent)';
-        } else if (vibeTargets.length > 0) {
-          const names = vibeTargets.map(r => escapeHtml(playerNames[r])).join(' & ');
-          viEl.textContent = `${names} vibing ${pct}% — ${secs}s remaining`;
-          viEl.style.color = 'var(--muted)';
-        } else {
-          viEl.style.display = 'none';
-        }
-      } else {
-        viEl.style.display = 'none';
-      }
+      haptics.setWaveVibeMode(true);
     }
+    haptics.setForfeitIntensity(level);
+    haptics.startForfeitVibe(secs);
+    driving = { key, level };
   }
 
-  // ── Core game logic ──────────────────────────────────────────────────────────
-  function applyGuess(guess) {
-    if (phase !== 'playing') return;
-    if (cardIndex + 1 >= deck.length) { endRound(); return; }
-
-    const card     = deck[cardIndex];
-    const nextCard = deck[cardIndex + 1];
-
-    const correct = guess === 'higher'
-      ? nextCard.value > card.value
-      : nextCard.value < card.value;
-
-    if (correct) {
-      points[currentRole]++;
-
-      vibeIntensity = Math.min(1.0, vibeIntensity + vibeRampStep);
-      const mult = doubleTimeQueued ? 2 : 1;
-      doubleTimeQueued = false;
-      vibeTargets = computeVibeTargets();
-      addVibeForCard(card.value, mult);
-
-      cardIndex++;
-      peekVisible = false;
-
-      // Award power-up if this card index is a trigger position
-      if (powerUpMap.has(cardIndex)) {
-        const puType = powerUpMap.get(cardIndex);
-        powerUps[currentRole].push({ type: puType, uid: Math.random() });
-        const actorLabel = currentRole === myRole ? 'You' : escapeHtml(playerNames[currentRole]);
-        showFeedback(`🎁 ${actorLabel} got: ${POWER_UP_LABELS[puType]}!`, 'accent');
-      }
-
-      if (cardIndex >= deck.length - 1) { stopHiloVibe(); endRound(); return; }
-      showFeedback('✓ Correct!', 'accent');
-
-    } else {
-      stopHiloVibe();
-      vibeIntensity = 0;
-      doubleTimeQueued = false;
-      allOrNothingActive = false;
-      freezeActive = false;
-      peekVisible = false;
-      cardIndex++;
-
-      if (cardIndex >= deck.length - 1) { endRound(); return; }
-
-      // Rotate to next guesser
-      const currIdx = playerRoles.indexOf(currentRole);
-      currentRole = playerRoles[(currIdx + 1) % playerCount];
-      showFeedback('✗ Wrong — turn switches', 'warn');
-    }
-
-    renderState();
-  }
-
-  function applySpacebar(presserRole) {
-    if (phase !== 'playing') return;
-    if (!vibeTargets.includes(presserRole)) return;
-
-    const absorbed = shielded[presserRole];
-    if (absorbed) shielded[presserRole] = false;
-
-    const label = presserRole === myRole ? 'you' : escapeHtml(playerNames[presserRole]);
-
-    if (mirrorActive) {
-      if (!absorbed) setLives(presserRole, allOrNothingActive ? 0 : getLives(presserRole) - 1);
-      showFeedback(absorbed ? `🛡 Shield absorbed the mirror escape!` : `🪞 Mirror broken by ${label}!`, absorbed ? 'accent' : 'warn');
-      stopHiloVibe();
-      renderState();
+  function syncVibe() {
+    if (!haptics.isConnected()) return;
+    const mine = myVibes();
+    if (!mine.length) {
+      if (driving) { haptics.pauseForfeitVibe(); driving = null; }
       return;
     }
+    const level = Math.max(...mine.map(v => v.level));
+    const secs = Math.max(...mine.map(v => msLeft(v.endsInMs))) / 1000;
+    const sharedV = mine.find(v => v.shared);
+    const key = sharedV ? `s${sharedV.id}` : 'own';
+    if (!driving || driving.key !== key) { startDrive(mine, key, level, secs); return; }
+    if (level !== driving.level) { haptics.setForfeitIntensity(level); driving.level = level; }
+    const have = haptics.getForfeitSeconds();
+    if (secs > have + 0.3) haptics.addForfeitSeconds(secs - have);
+    else if (secs < have - 1) startDrive(mine, key, level, secs); // a vibe ended early (escaped)
+  }
 
-    if (allOrNothingActive) {
-      if (!absorbed) setLives(presserRole, 0);
-      showFeedback(absorbed ? `🛡 Shield saved ${label} from All or Nothing!` : `⚡ All or Nothing — ${label} lost all lives!`, absorbed ? 'accent' : 'warn');
-    } else {
-      if (!absorbed) setLives(presserRole, getLives(presserRole) - 1);
-      if (absorbed) showFeedback(`🛡 Shield absorbed the hit!`, 'accent');
+  function stopLocal() {
+    driving = null;
+    haptics.pauseForfeitVibe();
+  }
+
+  // ── Socket handlers ────────────────────────────────────────────────────────
+
+  const onState = (ev) => {
+    const hadView = !!view;
+    const prevLives = view ? view.lives[me()] : null;
+    view = ev.detail.view;
+    viewAt = Date.now();
+    closedBy = null;
+    const mine = view.instants.filter(f => f.who === me());
+    if (hadView && mine.some(f => !seenInstants.has(f.id))) haptics.pulse(0.6, 300);
+    seenInstants = new Set(view.instants.map(f => f.id));
+    if (hadView && prevLives != null && view.lives[me()] < prevLives && !myVibes().length) haptics.pulse(0.9, 250);
+    if (view.over && !overPlayed) {
+      overPlayed = true;
+      stopLocal();
+      if (view.over.winner === me()) haptics.winPattern(); else haptics.losePattern();
     }
-
-    if (chainActive) {
-      const others = playerRoles.filter(r => r !== currentRole && r !== presserRole && vibeTargets.includes(r));
-      for (const r of others) setLives(r, getLives(r) - 1);
-      if (others.length > 0) {
-        showFeedback(`🔗 Chain! ${others.map(r => escapeHtml(playerNames[r])).join(' & ')} also lost a life`, 'warn');
-      }
-    }
-
-    // 30-second wall-clock pause for just this player — others keep vibing
-    spacePauseUntil[presserRole] = Date.now() + 30_000;
-    vibeTargets = vibeTargets.filter(r => r !== presserRole);
-
-    if (presserRole === myRole) haptics.pauseForfeitVibe();
-
-    if (vibeTargets.length === 0) {
-      vibeIntensity = 0;
-      vibeCountdown = 0;
-      if (vibeCountdownTimer) { clearInterval(vibeCountdownTimer); vibeCountdownTimer = null; }
-    }
-
-    renderState();
-  }
-
-  function applyPowerUpUse(type, fromRole) {
-    const inv = powerUps[fromRole];
-    if (!inv) return;
-    const idx = inv.findIndex(p => p.type === type);
-    if (idx === -1) return;
-    if (!isPowerUpUsableBy(type, fromRole)) return;
-    inv.splice(idx, 1);
-
-    const actorLabel = fromRole === myRole ? 'You' : escapeHtml(playerNames[fromRole]);
-
-    switch (type) {
-      case 'freeLife':
-        setLives(fromRole, getLives(fromRole) + 1);
-        showFeedback(`${actorLabel} gained a life!`, 'accent');
-        break;
-      case 'doubleTime':
-        doubleTimeQueued = true;
-        showFeedback('⏱ Double Time queued for next guess', 'accent');
-        break;
-      case 'allOrNothing':
-        allOrNothingActive = true;
-        showFeedback('⚡ All or Nothing activated!', 'warn');
-        break;
-      case 'peek':
-        if (fromRole === myRole) peekVisible = true;
-        break;
-      case 'skip':
-        cardIndex++;
-        peekVisible = false;
-        showFeedback('⏭ Card skipped', 'accent');
-        if (cardIndex >= deck.length - 1) { endRound(); return; }
-        break;
-      case 'freeze':
-        freezeActive = true;
-        showFeedback('❄️ Freeze! Vibers cannot stop the vibe this round', 'accent');
-        break;
-      case 'surge': {
-        const secs = 10 * deck[cardIndex].value;
-        if (vibeTargets.length === 0) {
-          vibeTargets = computeVibeTargets();
-          if (vibeTargets.length === 0) vibeTargets = playerRoles.filter(r => r !== currentRole);
-        }
-        addVibeSeconds(secs);
-        showFeedback(`⚡ Surge! +${secs}s of vibe`, 'warn');
-        break;
-      }
-      case 'chain':
-        chainActive = true;
-        showFeedback('🔗 Chain — vibers are linked this round!', 'warn');
-        break;
-      case 'maxIntensity':
-        vibeIntensity = 1.0;
-        if (vibeTargets.includes(myRole) && haptics.isConnected()) haptics.setForfeitIntensity(1.0);
-        showFeedback('🔥 Max Intensity!', 'warn');
-        break;
-      case 'shield':
-        shielded[fromRole] = true;
-        showFeedback(`🛡 ${actorLabel} activated a shield!`, 'accent');
-        break;
-      case 'mirror': {
-        mirrorActive = true;
-        for (const r of playerRoles) spacePauseUntil[r] = 0;
-        vibeTargets = playerRoles.filter(r => r !== currentRole);
-        syncMyVibe();
-        showFeedback('🪞 Mirror! All vibers locked in — press space to escape', 'warn');
-        break;
-      }
-      case 'deflect': {
-        const formerGuesser = currentRole;
-        currentRole = fromRole;
-        vibeTargets = vibeTargets.filter(r => r !== fromRole);
-        if (!vibeTargets.includes(formerGuesser)) vibeTargets.push(formerGuesser);
-        spacePauseUntil[formerGuesser] = 0;
-        if (myRole === fromRole && haptics.isConnected()) haptics.pauseForfeitVibe();
-        syncMyVibe();
-        showFeedback(`↩ Deflect! ${actorLabel} passed the vibe back!`, 'warn');
-        break;
-      }
-    }
-
-    renderState();
-  }
-
-  function endRound() {
-    stopHiloVibe();
-    vibeIntensity = 0;
-    cycleCount++;
-    phase = 'roundEnd';
-    resetTurnEffects();
-
-    if (effectiveCycles !== Infinity && cycleCount >= effectiveCycles) {
-      showGameOver(null);
-    } else {
-      showRoundEnd();
-    }
-  }
-
-  function resetTurnEffects() {
-    doubleTimeQueued   = false;
-    allOrNothingActive = false;
-    freezeActive       = false;
-    peekVisible        = false;
-  }
-
-  // ── Feedback ────────────────────────────────────────────────────────────────
-  let feedbackTimer = null;
-  function showFeedback(msg, style) {
-    const el = document.getElementById('hilo-feedback');
-    if (!el) return;
-    el.textContent = msg;
-    el.className = `hilo-feedback hilo-feedback-${style || 'neutral'}`;
-    clearTimeout(feedbackTimer);
-    feedbackTimer = setTimeout(() => { if (el) el.textContent = ''; }, 2500);
-  }
-
-  function hideGameplay() {
-    document.getElementById('hilo-arena').style.display = 'none';
-    document.getElementById('hilo-guess-btns').style.display = 'none';
-    document.getElementById('hilo-spacebar-hint').style.display = 'none';
-    document.getElementById('hilo-freeze-notice').style.display = 'none';
-    document.getElementById('hilo-vibe-indicator').style.display = 'none';
-    document.getElementById('hilo-powerups').innerHTML = '';
-    document.getElementById('hilo-turn-label').textContent = '';
-    document.getElementById('hilo-feedback').textContent = '';
-    root.querySelector('.hilo-submit-row').style.display = 'none';
-  }
-
-  function showGameplay() {
-    document.getElementById('hilo-arena').style.display = '';
-    root.querySelector('.hilo-submit-row').style.display = '';
-  }
-
-  // ── Round-end overlay ────────────────────────────────────────────────────────
-  function showRoundEnd() {
-    hideGameplay();
-
-    const myPts = getMyPts();
-    const sorted = [...playerRoles].sort((a, b) => points[b] - points[a]);
-    const isLeading = sorted[0] === myRole;
-    const isTied = sorted.every(r => points[r] === myPts);
-    let leadText;
-    if (isTied) {
-      leadText = `<span style="color:var(--muted)">Tied!</span>`;
-    } else if (isLeading) {
-      leadText = `<span style="color:var(--accent)">You are leading!</span>`;
-    } else {
-      leadText = `<span style="color:var(--warn)">${escapeHtml(playerNames[sorted[0]])} is leading!</span>`;
-    }
-
-    document.getElementById('hilo-round-end-overlay')?.remove();
-
-    const scoreCells = playerRoles.map(r => `
-      <div class="hilo-round-score-cell">
-        <div class="hilo-round-score-name">${escapeHtml(playerNames[r])}${r === myRole ? ' (you)' : ''}</div>
-        <div class="hilo-round-score-lives">${livesHtml(getLives(r))}</div>
-        <div class="hilo-round-score-pts">${points[r]} pts</div>
-      </div>`).join('');
-
-    const ov = document.createElement('div');
-    ov.id = 'hilo-round-end-overlay';
-    ov.className = 'hilo-overlay';
-    ov.innerHTML = `
-      <div class="hilo-overlay-box">
-        <h2>Round ${cycleCount} Complete</h2>
-        <div class="hilo-round-scores">${scoreCells}</div>
-        <p style="text-align:center;margin:8px 0 16px;">${leadText}</p>
-        <p style="text-align:center;font-size:14px;color:var(--muted);">Play another round?</p>
-        <div style="display:flex;gap:12px;justify-content:center;margin-top:8px;">
-          <button id="hilo-stop-btn" class="ghost">Stop</button>
-          <button id="hilo-continue-btn">Continue</button>
-        </div>
-        <div id="hilo-pa-status" style="margin-top:12px;text-align:center;font-size:13px;color:var(--muted);min-height:18px;"></div>
-      </div>`;
-    root.appendChild(ov);
-
-    document.getElementById('hilo-stop-btn').addEventListener('click', () => {
-      if (playAgainAnswers[myRole] !== undefined) return;
-      playAgainAnswers[myRole] = false;
-      if (playerCount > 1) socket.send({ type: MSG.HILO_PLAY_AGAIN, confirm: false });
-      showGameOver(null);
-    });
-
-    document.getElementById('hilo-continue-btn').addEventListener('click', () => {
-      if (playAgainAnswers[myRole] !== undefined) return;
-      playAgainAnswers[myRole] = true;
-      if (playerCount > 1) socket.send({ type: MSG.HILO_PLAY_AGAIN, confirm: true });
-      document.getElementById('hilo-continue-btn').disabled = true;
-      document.getElementById('hilo-continue-btn').textContent = playerCount > 1 ? 'Waiting…' : 'Starting…';
-      updatePlayAgainStatus();
-      checkAllPlayAgain();
-    });
-  }
-
-  function updatePlayAgainStatus() {
-    const statusEl = document.getElementById('hilo-pa-status');
-    if (!statusEl) return;
-    const waiting = playerRoles.filter(r => playAgainAnswers[r] === undefined).map(r => escapeHtml(playerNames[r]));
-    statusEl.textContent = waiting.length ? `Waiting for: ${waiting.join(', ')}` : '';
-  }
-
-  function checkAllPlayAgain() {
-    if (playerRoles.some(r => playAgainAnswers[r] === false)) {
-      showGameOver(null);
-    } else if (playerRoles.every(r => playAgainAnswers[r] === true)) {
-      startInterRoundForfeit();
-    }
-  }
-
-  // ── Inter-round forfeit ──────────────────────────────────────────────────────
-  function startInterRoundForfeit() {
-    document.getElementById('hilo-round-end-overlay')?.remove();
-    phase = 'forfeit';
-
-    // Player(s) with most lives suffer — deterministic coin flip picks type
-    const maxLives = Math.max(...playerRoles.map(r => getLives(r)));
-    edgingRoles = playerRoles.filter(r => getLives(r) === maxLives);
-    forfeitType = (((state.seed ^ (cycleCount * 1664525)) >>> 0) % 2 === 0) ? 'vibe' : 'edge';
-
-    showForfeitOverlay();
-  }
-
-  function showForfeitOverlay() {
-    document.getElementById('hilo-forfeit-overlay')?.remove();
-    vibeStopAcks.clear();
-
-    const ov = document.createElement('div');
-    ov.id = 'hilo-forfeit-overlay';
-    ov.className = 'hilo-overlay';
-    const iAmSuffering = edgingRoles.includes(myRole);
-
-    let whoMsg;
-    if (edgingRoles.length >= 2) {
-      whoMsg = edgingRoles.map(r => escapeHtml(playerNames[r])).join(' & ');
-    } else {
-      whoMsg = edgingRoles[0] === myRole ? 'You' : escapeHtml(playerNames[edgingRoles[0]]);
-    }
-    const waitingNames = edgingRoles.map(r => escapeHtml(playerNames[r])).join(', ');
-
-    const statusRow = `<div id="hilo-forfeit-ack-status" style="margin-top:12px;text-align:center;font-size:13px;color:var(--muted);min-height:18px;"></div>`;
-
-    if (forfeitType === 'edge') {
-      const verb = edgingRoles.length >= 2 ? 'are edging' : (edgingRoles[0] === myRole ? 'are edging' : 'is edging');
-      ov.innerHTML = `
-        <div class="hilo-overlay-box">
-          <p class="hilo-forfeit-flavour">For having the most lives you will suffer</p>
-          <h2 style="text-align:center;margin:8px 0;">Edge Forfeit</h2>
-          <p style="text-align:center;font-size:16px;margin:0 0 24px;">${whoMsg} ${verb}</p>
-          ${iAmSuffering
-            ? `<button id="hilo-forfeit-ready-btn" style="display:block;margin:0 auto;">Ready ✓</button>`
-            : `<p style="text-align:center;color:var(--muted);font-size:14px;">Waiting for ${waitingNames}…</p>`}
-          ${statusRow}
-        </div>`;
-
-      root.appendChild(ov);
-      ov.querySelector('#hilo-forfeit-ready-btn')?.addEventListener('click', () => {
-        haptics.stopAll();
-        if (playerCount > 1) socket.send({ type: MSG.HILO_VIBE_STOP });
-        vibeStopAcks.add(myRole);
-        const btn = document.getElementById('hilo-forfeit-ready-btn');
-        if (btn) { btn.disabled = true; btn.textContent = 'Ready ✓'; }
-        updateForfeitReadyStatus();
-        checkVibeStopReady();
-      });
-
-    } else {
-      const verb = edgingRoles.length >= 2 ? 'suffer' : (edgingRoles[0] === myRole ? 'suffer' : 'suffers');
-      ov.innerHTML = `
-        <div class="hilo-overlay-box">
-          <p class="hilo-forfeit-flavour">For having the most lives you will suffer</p>
-          <h2 style="text-align:center;margin:8px 0;">Vibe Forfeit</h2>
-          <p style="text-align:center;font-size:14px;color:var(--muted);margin:0 0 16px;">${whoMsg} ${verb} — everyone vibes until they're done</p>
-          <div class="forfeit-slider-row" style="margin-bottom:16px;">
-            <span>Intensity</span>
-            <input type="range" id="hilo-shared-slider" min="0" max="100" value="50" style="flex:1;margin:0 12px;accent-color:var(--warn);">
-            <span id="hilo-shared-pct">50%</span>
-          </div>
-          ${iAmSuffering
-            ? `<button id="hilo-forfeit-ready-btn" style="display:block;margin:0 auto;">Ready ✓</button>`
-            : `<p style="text-align:center;font-size:13px;color:var(--muted);">Waiting for ${waitingNames}…</p>`}
-          ${statusRow}
-        </div>`;
-
-      root.appendChild(ov);
-
-      if (haptics.isConnected()) haptics.testVibe(0.5);
-
-      const slider = ov.querySelector('#hilo-shared-slider');
-      const pct    = ov.querySelector('#hilo-shared-pct');
-
-      slider.addEventListener('input', () => {
-        const level = slider.value / 100;
-        pct.textContent = `${slider.value}%`;
-        if (haptics.isConnected()) haptics.testVibe(level);
-        if (playerCount > 1) socket.send({ type: MSG.HILO_VIBE_LEVEL, level });
-      });
-
-      // Everyone keeps vibing until every sufferer is done — startNextCycle() stops it.
-      ov.querySelector('#hilo-forfeit-ready-btn')?.addEventListener('click', () => {
-        if (playerCount > 1) socket.send({ type: MSG.HILO_VIBE_STOP });
-        vibeStopAcks.add(myRole);
-        const btn = document.getElementById('hilo-forfeit-ready-btn');
-        if (btn) { btn.disabled = true; btn.textContent = 'Ready ✓'; }
-        updateForfeitReadyStatus();
-        checkVibeStopReady();
-      });
-    }
-  }
-
-  function updateForfeitReadyStatus() {
-    const statusEl = document.getElementById('hilo-forfeit-ack-status');
-    if (!statusEl) return;
-    const waiting = edgingRoles.filter(r => !vibeStopAcks.has(r)).map(r => escapeHtml(playerNames[r]));
-    statusEl.textContent = waiting.length ? `Waiting for: ${waiting.join(', ')}` : '';
-  }
-
-  function checkVibeStopReady() {
-    if (edgingRoles.every(r => vibeStopAcks.has(r))) {
-      startNextCycle();
-    }
-  }
-
-  function startNextCycle() {
-    stopHiloVibe();
-    document.getElementById('hilo-round-end-overlay')?.remove();
-    document.getElementById('hilo-forfeit-overlay')?.remove();
-
-    const assets = buildCycleRngs(state.seed, cycleCount);
-    deck       = buildDeck(assets.deckRng, actualDeckSize);
-    powerUpMap = buildPowerUpMap(assets.puRng, cardCount);
-    cardIndex  = 0;
-    vibeIntensity = 0;
-    chainActive   = false;
-    mirrorActive  = false;
-    for (const r of playerRoles) { shielded[r] = false; delete playAgainAnswers[r]; }
-    vibeStopAcks.clear();
-    forfeitType  = null;
-    edgingRoles  = [];
-    phase = 'playing';
-    resetTurnEffects();
-
-    showGameplay();
-    renderState();
-    showFeedback('New round!', 'accent');
-  }
-
-  // ── Game over ────────────────────────────────────────────────────────────────
-  // cause: null (normal end / stop), 'i_submitted', 'opp_submitted'
-  function showGameOver(cause) {
-    if (phase === 'gameOver') return;
-    stopHiloVibe();
-    phase = 'gameOver';
-    document.getElementById('hilo-round-end-overlay')?.remove();
-    document.getElementById('hilo-forfeit-overlay')?.remove();
-    hideGameplay();
-
-    const myPts = getMyPts();
-    const sorted = [...playerRoles].sort((a, b) => points[b] - points[a]);
-    const myRank = sorted.indexOf(myRole);
-
-    let resultHtml;
-    if (cause === 'opp_submitted') {
-      resultHtml = `<p style="color:var(--warn);font-size:18px;font-weight:700;">A player tapped out</p>`;
-    } else if (cause === 'i_submitted') {
-      resultHtml = `<p style="color:var(--warn);font-size:18px;font-weight:700;">You tapped out</p>`;
-    } else if (playerCount === 2) {
-      const oppRole2 = myRole === 'host' ? 'guest' : 'host';
-      const oppPts = points[oppRole2];
-      if (myPts > oppPts) { resultHtml = `<p style="color:var(--accent);font-size:18px;font-weight:700;">You Win!</p>`; haptics.winPattern(); }
-      else if (myPts < oppPts) { resultHtml = `<p style="color:var(--warn);font-size:18px;font-weight:700;">You Lose!</p>`; haptics.losePattern(); }
-      else resultHtml = `<p style="font-size:18px;font-weight:700;">It's a Draw!</p>`;
-    } else {
-      const places = ['🥇 1st', '🥈 2nd', '🥉 3rd'];
-      resultHtml = `<p style="font-size:18px;font-weight:700;">${places[myRank] || `${myRank + 1}th`} place!</p>`;
-      if (myRank === 0) haptics.winPattern(); else haptics.losePattern();
-    }
-
-    document.getElementById('hilo-scorebar').innerHTML = '';
-
-    const scoreRows = sorted.map((r, i) => {
-      const placeIcon = ['🥇', '🥈', '🥉'][i] || '';
-      return `
-        <div class="hilo-round-score-cell">
-          <div class="hilo-round-score-name">${placeIcon} ${escapeHtml(playerNames[r])}${r === myRole ? ' (you)' : ''}</div>
-          <div class="hilo-round-score-pts" style="font-size:32px;">${points[r]}</div>
-          <div style="font-size:12px;color:var(--muted);">points</div>
-        </div>`;
-    }).join('');
-
-    const ov = document.createElement('div');
-    ov.className = 'hilo-overlay';
-    ov.innerHTML = `
-      <div class="hilo-overlay-box">
-        <h2>Game Over</h2>
-        ${resultHtml}
-        <div class="hilo-round-scores" style="margin:16px 0;">${scoreRows}</div>
-        <div style="display:flex;justify-content:center;">
-          <button id="hilo-back-lobby">Back to Lobby</button>
-        </div>
-      </div>`;
-    root.appendChild(ov);
-
-    document.getElementById('hilo-back-lobby').addEventListener('click', () => {
-      state.seed = null;
-      navigate(`#/session/${state.sessionId}`);
-    });
-  }
-
-  // ── My action handlers ────────────────────────────────────────────────────────
-  function handleMyGuess(guess) {
-    if (!isMyTurn() || phase !== 'playing') return;
-    if (playerCount > 1) socket.send({ type: MSG.HILO_GUESS, guess });
-    applyGuess(guess);
-  }
-
-  function handleMySpacebar() {
-    if (!amVibing() || phase !== 'playing') return;
-    if (getMyLives() <= 0) return;
-    if (freezeActive && !mirrorActive) { showFeedback('❄️ Frozen — spacebar blocked!', 'warn'); return; }
-    if (playerCount > 1) socket.send({ type: MSG.HILO_SPACEBAR });
-    applySpacebar(myRole);
-  }
-
-  function usePowerUp(type, idx) {
-    const inv = getMyPU();
-    if (idx >= inv.length || inv[idx].type !== type) return;
-    if (playerCount > 1) socket.send({ type: MSG.HILO_POWERUP_USE, powerUpType: type });
-    applyPowerUpUse(type, myRole);
-  }
-
-  // ── Socket event handlers ─────────────────────────────────────────────────────
-  const onHiloGuess      = (ev) => { if (ev.detail.role === currentRole) applyGuess(ev.detail.guess); };
-  const onHiloSpacebar   = (ev) => applySpacebar(ev.detail.role);
-  const onHiloPowerUpUse = (ev) => applyPowerUpUse(ev.detail.powerUpType, ev.detail.role);
-  const onHiloSubmit     = () => showGameOver('opp_submitted');
-
-  const onHiloPlayAgain = (ev) => {
-    playAgainAnswers[ev.detail.role] = ev.detail.confirm;
-    const statusEl = document.getElementById('hilo-pa-status');
-    if (statusEl) {
-      const senderName = escapeHtml(playerNames[ev.detail.role] || ev.detail.role);
-      if (statusEl) updatePlayAgainStatus();
-      if (!ev.detail.confirm && statusEl) statusEl.textContent = `${senderName} wants to stop.`;
-    }
-    checkAllPlayAgain();
+    syncVibe();
+    render();
   };
 
-  const onHiloVibeLevel = (ev) => {
-    const slider = document.getElementById('hilo-shared-slider');
-    const pct    = document.getElementById('hilo-shared-pct');
-    const level  = ev.detail.level;
-    if (slider) slider.value = Math.round(level * 100);
-    if (pct) pct.textContent = `${Math.round(level * 100)}%`;
-    if (phase === 'forfeit' && forfeitType === 'vibe' && haptics.isConnected()) haptics.testVibe(level);
+  const onError = (ev) => {
+    errMsg = ev.detail.error || 'Not allowed.';
+    clearTimeout(errTimer);
+    errTimer = setTimeout(() => { errMsg = ''; render(); }, 3000);
+    render();
   };
 
-  function applyWaveMode(enabled) {
-    waveModeEnabled = enabled;
-    haptics.setWaveVibeMode(enabled);
-    const btn = document.getElementById('hilo-wave-btn');
-    if (btn) btn.textContent = `〰 Variation: ${enabled ? 'On' : 'Off'}`;
+  const onClosed = (ev) => {
+    if (view?.over) return;
+    closedBy = ev.detail.from || 'someone';
+    stopLocal();
+    render();
+  };
+
+  const onJoined = () => socket.send({ type: MSG.HILO_SYNC });
+  const onPeerLeft = () => { peerGone = true; renderDisc(); };
+  const onPeerBack = () => { peerGone = false; renderDisc(); };
+  const onPanic = () => {
+    for (const v of myVibes()) suppressed.add(v.id);
+    driving = null;
+    render();
+  };
+
+  socket.addEventListener(MSG.HILO_STATE, onState);
+  socket.addEventListener(MSG.HILO_ERROR, onError);
+  socket.addEventListener(MSG.HILO_CLOSED, onClosed);
+  socket.addEventListener(MSG.JOINED, onJoined);
+  socket.addEventListener(MSG.PEER_LEFT, onPeerLeft);
+  socket.addEventListener(MSG.PEER_RECONNECTED, onPeerBack);
+  window.addEventListener('vibe-panic', onPanic);
+
+  // ── Ticking countdowns ─────────────────────────────────────────────────────
+
+  function tick() {
+    if (!view) return;
+    for (const el of mainEl.querySelectorAll('[data-ends]')) {
+      const left = Math.max(0, Number(el.dataset.ends) - Date.now());
+      el.textContent = el.dataset.fmt === 'clock'
+        ? `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`
+        : fmtS(left / 1000);
+    }
+    syncVibe();
   }
+  const tickTimer = setInterval(tick, 200);
 
-  const onHiloWaveMode = (ev) => applyWaveMode(ev.detail.enabled);
+  // ── Keyboard: Space escapes the vibe on me with the most time left ─────────
 
-  const onHiloVibeStop = (ev) => {
-    if (phase !== 'forfeit') return;
-    vibeStopAcks.add(ev.detail.role);
-    updateForfeitReadyStatus();
-    checkVibeStopReady();
+  function escapeTarget() {
+    const mine = myVibes();
+    if (!mine.length) return null;
+    return mine.reduce((a, b) => (msLeft(b.endsInMs) > msLeft(a.endsInMs) ? b : a));
+  }
+  const onKey = (e) => {
+    if (e.code !== 'Space' || e.target?.tagName === 'INPUT' || e.target?.tagName === 'TEXTAREA') return;
+    const v = escapeTarget();
+    if (!v || view?.over) return;
+    e.preventDefault();
+    send('escape', { vibeId: v.id });
   };
+  window.addEventListener('keydown', onKey);
 
-  // Non-destructive: a brief network drop can reconnect within a few seconds (the socket
-  // auto-reconnects and the server re-announces the role), so don't tear down the whole
-  // game screen — just warn and offer a way out, and clear it again if they come back.
-  const onPeerLeft = (ev) => {
-    stopHiloVibe();
-    const leftRole = ev.detail?.role;
-    const leftName = leftRole ? escapeHtml(playerNames[leftRole] || leftRole) : 'A player';
-    const wrap = document.getElementById('hilo-disconnect-wrap');
+  // ── Rendering ──────────────────────────────────────────────────────────────
+
+  function renderDisc() {
+    const wrap = root.querySelector('#hl2-disc');
     if (!wrap) return;
-    wrap.innerHTML = `
-      <div class="hilo-disconnect-row">
-        <span>${leftName} disconnected.</span>
-        <button id="hilo-peer-lobby" class="ghost">Return to Lobby</button>
+    wrap.innerHTML = peerGone && !view?.over
+      ? `<div class="hilo-disconnect-row"><span>${nm(opp())} disconnected — waiting for them to come back…</span>
+         <button id="hl2-peer-lobby" class="ghost">Return to Lobby</button></div>`
+      : '';
+    wrap.querySelector('#hl2-peer-lobby')?.addEventListener('click', leave);
+  }
+
+  function hearts(r) {
+    const n = view.lives[r];
+    const lostN = Math.max(0, view.startLives - n);
+    return `<span class="hl2-hearts">${'♥'.repeat(n)}<span class="hl2-lost">${'♡'.repeat(lostN)}</span></span>`;
+  }
+
+  function playerBox(r) {
+    const isG = view.guesser === r;
+    const tag = view.over ? '' : isG ? '<span class="hl2-tag hl2-tag-g">🎯 Guesser</span>' : '<span class="hl2-tag hl2-tag-d">🃏 Dealer</span>';
+    return `
+      <div class="hl2-player ${r === me() ? 'hl2-me' : 'hl2-opp'} ${isG && !view.over ? 'hl2-active' : ''}">
+        <div class="hl2-pname">${nm(r)}${r === me() ? ' <span class="hl2-you">(you)</span>' : ''}</div>
+        <div>${hearts(r)} ${view.mirrors[r] ? '<span class="hl2-mirror" title="Holding a Mirror">🪞</span>' : ''}</div>
+        ${tag}
       </div>`;
-    wrap.querySelector('#hilo-peer-lobby').addEventListener('click', () => {
-      state.seed = null;
-      navigate(`#/session/${state.sessionId}`);
-    });
-  };
-  const onPeerReconnected = () => {
-    const wrap = document.getElementById('hilo-disconnect-wrap');
-    if (wrap) wrap.innerHTML = '';
-  };
+  }
 
-  socket.addEventListener(MSG.HILO_GUESS,          onHiloGuess);
-  socket.addEventListener(MSG.HILO_SPACEBAR,       onHiloSpacebar);
-  socket.addEventListener(MSG.HILO_POWERUP_USE,    onHiloPowerUpUse);
-  socket.addEventListener(MSG.HILO_SUBMIT,         onHiloSubmit);
-  socket.addEventListener(MSG.HILO_PLAY_AGAIN,     onHiloPlayAgain);
-  socket.addEventListener(MSG.HILO_VIBE_LEVEL,     onHiloVibeLevel);
-  socket.addEventListener(MSG.HILO_VIBE_STOP,      onHiloVibeStop);
-  socket.addEventListener(MSG.HILO_WAVE_MODE,      onHiloWaveMode);
-  socket.addEventListener(MSG.PEER_LEFT,           onPeerLeft);
-  socket.addEventListener(MSG.PEER_RECONNECTED,    onPeerReconnected);
+  function statusRow() {
+    const lo = view.lastOrders
+      ? '<span class="hl2-chip hl2-chip-hot">🔔 Last Orders</span>'
+      : view.lastOrdersInMs != null
+        ? `<span class="hl2-chip" title="At Last Orders, Heat jumps to max and every miss costs a life">🔔 Last Orders in <b data-ends="${viewAt + view.lastOrdersInMs}" data-fmt="clock"></b></span>`
+        : '';
+    return `
+      <div class="hl2-status">
+        <span class="hl2-chip hl2-heat-${Math.min(view.heat, 8)}" title="Heat rises every round: bigger pots, stronger vibes, harder forfeits">🔥 Heat ${view.heat} · ×${view.heatMult} · Tier ${view.tier}</span>
+        ${lo}
+        <span class="hl2-chip">🂠 ${view.deckLeft} left</span>
+      </div>`;
+  }
 
-  // ── DOM event handlers ────────────────────────────────────────────────────────
-  document.getElementById('hilo-higher').addEventListener('click', () => handleMyGuess('higher'));
-  document.getElementById('hilo-lower').addEventListener('click',  () => handleMyGuess('lower'));
+  function potMeter() {
+    const scale = Math.max(50, view.knockout, view.pot) * 1.05;
+    const w = Math.min(100, (view.pot / scale) * 100);
+    const line = Math.min(100, (view.dangerLine / scale) * 100);
+    const ko = Math.min(100, (view.knockout / scale) * 100);
+    const past = view.pot > view.dangerLine || view.lastOrders;
+    const bankFrom = view.minStreak;
+    return `
+      <div class="hl2-pot">
+        <div class="hl2-pot-head">
+          <span>Pot <b>${fmtS(view.pot)}</b> at <b>${pct(view.intensity)}</b></span>
+          <span>Streak <b>${view.streak}</b> <span class="hl2-dim">(bank from ${bankFrom})</span></span>
+          ${view.doubled ? '<span class="hl2-chip hl2-chip-hot">✖2 Doubled</span>' : ''}
+          ${view.potCards ? `<span class="hl2-chip">🎴 ×${view.potCards}</span>` : ''}
+        </div>
+        <div class="hl2-bar">
+          <div class="hl2-fill ${past ? 'hl2-fill-past' : ''}" style="width:${w}%"></div>
+          ${view.dangerLine > 0 ? `<div class="hl2-line" style="left:${line}%" title="Danger line: miss past it and you lose a life"><span>${fmtS(view.dangerLine)}</span></div>` : ''}
+          ${view.knockout > 0 ? `<div class="hl2-ko" style="left:${ko}%" title="Knockout: bank this much and the dealer loses a life too"><span>KO ${view.knockout}s</span></div>` : ''}
+        </div>
+        <div class="hl2-dim hl2-small">${past
+          ? (view.lastOrders ? 'Last Orders: any miss costs a life, and any bank is a knockout.' : '⚠ Past the danger line — a miss now costs a life.')
+          : 'Below the danger line — a miss costs no life, but half the pot backfires.'}</div>
+      </div>`;
+  }
 
-  const onKeydown = (e) => {
-    if (e.code === 'Space' && phase === 'playing') { e.preventDefault(); handleMySpacebar(); }
-  };
-  window.addEventListener('keydown', onKeydown);
+  function revealLine() {
+    const r = view.reveal;
+    if (!r) return '';
+    const dirW = (d) => (d === 'higher' ? '▲ Higher' : '▼ Lower');
+    let txt;
+    if (r.result === 'snap') txt = `💥 Snap! ${r.card.name}${r.card.suit} matched.`;
+    else if (r.result === 'correct') txt = `✓ ${r.card.name}${r.card.suit} — ${dirW(r.guess)} was right. +${fmtS(r.add)}${r.caught ? ' · 🤥 the claim was a lie!' : ''}`;
+    else txt = `✗ ${r.card.name}${r.card.suit} — ${dirW(r.guess)} missed.`;
+    const how = r.trust ? 'trusted' : 'called';
+    return `<div class="hl2-reveal hl2-reveal-${r.result}">${txt} <span class="hl2-dim">(claim ${dirW(r.claim)}, ${how})</span></div>`;
+  }
 
-  document.getElementById('hilo-submit-btn').addEventListener('click', () => {
-    if (phase !== 'playing') return;
-    if (playerCount > 1) socket.send({ type: MSG.HILO_SUBMIT });
-    showGameOver('i_submitted');
+  function table() {
+    const isD = me() === view.dealer;
+    let right;
+    if (view.next && isD) {
+      right = `<div class="hl2-col"><div class="hl2-label">Next card — only you see it</div>${cardHtml(view.next, 'hl2-secret')}</div>`;
+    } else if (view.phase === 'call' && view.claim) {
+      right = `<div class="hl2-col"><div class="hl2-label">${nm(view.dealer)} claims</div>
+        <div class="hl2-claim hl2-claim-${view.claim}">${view.claim === 'higher' ? '▲ HIGHER' : '▼ LOWER'}</div></div>`;
+    } else {
+      right = `<div class="hl2-col"><div class="hl2-label">Next</div>${cardHtml(null)}</div>`;
+    }
+    return `
+      <div class="hl2-table">
+        <div class="hl2-col"><div class="hl2-label">Current card</div>${cardHtml(view.current)}</div>
+        <div class="hl2-odds">
+          <div title="Chance the next card is higher, from what's left in the deck">▲ ${Math.round(view.odds.higher)}%</div>
+          <div title="Chance the next card is lower">▼ ${Math.round(view.odds.lower)}%</div>
+          <div class="hl2-dim hl2-small">tie ${Math.max(0, Math.round(100 - view.odds.higher - view.odds.lower))}%</div>
+        </div>
+        ${right}
+      </div>`;
+  }
+
+  function actions() {
+    const g = view.guesser, d = view.dealer;
+    const iG = me() === g, iD = me() === d;
+    const fx = view.effects[me()] || [];
+    const waitingInstant = view.instants.length > 0;
+    if (waitingInstant) {
+      const f = view.instants[0];
+      return `<div class="hl2-actions"><div class="hl2-wait">⏸ Waiting for ${nm(f.who)} to finish a forfeit…</div></div>`;
+    }
+    if (view.phase === 'pick' && view.pick) {
+      const p = view.pick;
+      if (p.picker === me()) {
+        return `<div class="hl2-actions"><div class="hl2-prompt">${esc(p.why)} — pick a forfeit for ${nm(p.victim)}:</div>
+          <div class="hl2-pick">${p.options.map((c, i) => `
+            <button class="hl2-fcard" data-pick="${i}"><span class="hl2-ftier">Tier ${c.tier} · ${c.speed === 'l' ? 'lingering' : c.speed === 't' ? 'tab' : 'instant'}</span>${esc(c.text)}</button>`).join('')}
+          </div></div>`;
+      }
+      return `<div class="hl2-actions"><div class="hl2-wait">${esc(p.why)} — ${nm(p.picker)} is picking a forfeit for ${p.victim === me() ? 'you' : nm(p.victim)}…</div></div>`;
+    }
+    if (view.phase === 'claim') {
+      if (iD) {
+        const truth = view.next ? (view.next.value > view.current.value ? 'higher' : view.next.value < view.current.value ? 'lower' : 'tie') : null;
+        const mustTruth = fx.includes('truthClaim') && truth && truth !== 'tie';
+        return `<div class="hl2-actions">
+          <div class="hl2-prompt">You're the dealer. ${truth === 'tie' ? "It's a tie — a Snap is coming whatever you say." : `The truth is <b>${truth === 'higher' ? '▲ Higher' : '▼ Lower'}</b>.`} What do you claim?</div>
+          <div class="hl2-btns">
+            <button class="hl2-big hl2-up" data-claim="higher" ${mustTruth && truth !== 'higher' ? 'disabled' : ''}>▲ Higher</button>
+            <button class="hl2-big hl2-down" data-claim="lower" ${mustTruth && truth !== 'lower' ? 'disabled' : ''}>▼ Lower</button>
+          </div>
+          ${mustTruth ? '<div class="hl2-dim hl2-small">Your forfeit: this claim must be the truth.</div>' : ''}
+          ${view.ddAvailable ? `<button class="hl2-dd" data-act="double" title="Once per Heat level. If they bank you take double; if they miss they take the whole doubled pot.">✖2 Double Down (pot → ${fmtS(view.pot * 2)})</button>` : ''}
+        </div>`;
+      }
+      return `<div class="hl2-actions"><div class="hl2-wait">🃏 ${nm(d)} is looking at the next card…</div></div>`;
+    }
+    if (view.phase === 'call') {
+      if (iG) {
+        const mustCall = fx.includes('mustCall');
+        const other = view.claim === 'higher' ? 'lower' : 'higher';
+        const pT = view.odds[view.claim], pC = view.odds[other];
+        return `<div class="hl2-actions">
+          <div class="hl2-prompt">${nm(d)} says <b>${view.claim === 'higher' ? '▲ Higher' : '▼ Lower'}</b>. Do you believe them?</div>
+          <div class="hl2-btns">
+            <button class="hl2-big hl2-trust" data-call="trust" ${mustCall ? 'disabled' : ''}>🤝 Trust<span>go ${view.claim} · ${Math.round(pT)}%</span></button>
+            <button class="hl2-big hl2-callit" data-call="callit">🫵 Call it<span>go ${other} · ${Math.round(pC)}%</span></button>
+          </div>
+          ${mustCall ? '<div class="hl2-dim hl2-small">Your forfeit: you have to Call it.</div>' : ''}
+          <div class="hl2-dim hl2-small">Call it and be right = they were lying: they take ${25}s at 100%.</div>
+        </div>`;
+      }
+      return `<div class="hl2-actions"><div class="hl2-wait">You claimed <b>${view.claim === 'higher' ? '▲ Higher' : '▼ Lower'}</b>${view.truthful === false ? ' (a lie 🤫)' : view.truthful ? ' (the truth)' : ''}. ${nm(g)} is deciding…</div></div>`;
+    }
+    if (view.phase === 'decide') {
+      if (iG) {
+        const canBank = view.streak >= view.minStreak;
+        const ko = view.pot >= view.knockout;
+        return `<div class="hl2-actions">
+          <div class="hl2-prompt">Right! Bank the pot on ${nm(d)}, or push your luck?</div>
+          <div class="hl2-btns">
+            <button class="hl2-big hl2-bank" data-act="bank" ${canBank ? '' : 'disabled'}>💰 Bank ${fmtS(view.pot)}${ko ? '<span>🥊 Knockout!</span>' : `<span>at ${pct(view.intensity)}</span>`}</button>
+            <button class="hl2-big hl2-push" data-act="push">➡ Push<span>next card</span></button>
+          </div>
+          ${canBank ? '' : `<div class="hl2-dim hl2-small">You need ${view.minStreak} correct guesses in a row before you can bank.</div>`}
+        </div>`;
+      }
+      return `<div class="hl2-actions"><div class="hl2-wait">${nm(g)} is deciding: bank ${fmtS(view.pot)} on you, or push…</div></div>`;
+    }
+    return '';
+  }
+
+  function vibePanel() {
+    if (!view.vibes.length) return '';
+    const rows = [];
+    for (const v of view.vibes) {
+      for (const [r, t] of Object.entries(v.targets)) {
+        if (t.state !== 'on') continue;
+        const mineRow = r === me();
+        const silenced = mineRow && suppressed.has(v.id);
+        const lastLife = view.lives[r] <= 1;
+        const noEsc = (view.effects[r] || []).includes('noEscape');
+        const canMirror = mineRow && v.kind === 'pot' && !v.mirror && view.mirrors[me()] && v.from && !v.targets[v.from];
+        rows.push(`
+          <div class="hl2-vibe ${mineRow ? 'hl2-vibe-me' : ''} ${v.mirror ? 'hl2-vibe-mirror' : ''}">
+            <div class="hl2-vibe-head">
+              <span>${v.mirror ? '🪞 Mirror duel' : VIBE_LABEL[v.kind] || 'Vibe'} — ${mineRow ? '<b>you</b>' : nm(r)}</span>
+              <span><b data-ends="${viewAt + v.endsInMs}"></b> at ${pct(v.level)}${silenced ? ' <span class="hl2-dim">(stopped here)</span>' : ''}</span>
+            </div>
+            <div class="hl2-price"><span class="hl2-dim">Escape price:</span> ${t.price.map(esc).join(' <b>+</b> ')}</div>
+            ${mineRow ? `<div class="hl2-btns hl2-btns-sm">
+              <button class="hl2-esc" data-escape="${v.id}" ${noEsc ? 'disabled' : ''}>${lastLife ? '⚠ Escape (last life — you lose)' : 'Escape <kbd>Space</kbd> · −1 life + price'}</button>
+              ${canMirror ? `<button class="hl2-mirror-btn" data-mirror="${v.id}" title="${nm(v.from)} takes the same vibe; first to press Space loses a life and pays both prices">🪞 Play Mirror</button>` : ''}
+            </div>${noEsc ? '<div class="hl2-dim hl2-small">Your forfeit: no escaping until the next Snap.</div>' : ''}` : ''}
+          </div>`);
+      }
+    }
+    return rows.length ? `<div class="hl2-vibes">${rows.join('')}</div>` : '';
+  }
+
+  function forfeitStrip() {
+    if (!view.lingering.length) return '';
+    return `<div class="hl2-strip"><div class="hl2-label">Active forfeits</div>${view.lingering.map(f => `
+      <div class="hl2-linger ${f.who === me() ? 'hl2-linger-me' : ''}">
+        <b>${f.who === me() ? 'You' : nm(f.who)}:</b> ${esc(f.text)}
+        <span class="hl2-dim">· ${UNTIL_LABEL[f.until] || ''}${f.until === 'cards' ? `: ${f.n} card${f.n === 1 ? '' : 's'} left` : ''}</span>
+        ${f.until === 'manual' && f.who === me() ? `<button class="hl2-mini" data-linger="${f.id}">Done</button>` : ''}
+      </div>`).join('')}</div>`;
+  }
+
+  function tabsBox(open = false) {
+    const t = view.tabs;
+    const list = (r) => (t[r].length
+      ? `<ul>${t[r].map(x => `<li>${esc(x.text)}${x.movedFrom ? ' <span class="hl2-dim">(moved over)</span>' : ''}</li>`).join('')}</ul>`
+      : '<div class="hl2-dim hl2-small">Nothing owed.</div>');
+    return `<details class="hl2-tabs" ${open ? 'open' : ''}><summary>📝 Tabs — you ${t[me()].length} · ${nm(opp())} ${t[opp()].length}</summary>
+      <div class="hl2-tabcols"><div><b>You</b>${list(me())}</div><div><b>${nm(opp())}</b>${list(opp())}</div></div></details>`;
+  }
+
+  function logBox() {
+    const items = view.log.slice(-8).reverse();
+    return `<div class="hl2-log">${items.map(l => `<div class="${l.who === me() ? 'hl2-log-me' : ''}">${esc(l.text)}</div>`).join('')}</div>`;
+  }
+
+  function instantModal() {
+    const f = view.instants.find(x => x.who === me());
+    if (!f) return '';
+    return `<div class="hilo-overlay hl2-overlay"><div class="hilo-overlay-box hl2-fmodal">
+      <div class="hl2-ftier">${esc(f.why || 'Forfeit')} · Tier ${f.tier}</div>
+      <div class="hl2-ftext">${esc(f.text)}</div>
+      <button class="hl2-big" data-instant="${f.id}">✓ Done</button>
+    </div></div>`;
+  }
+
+  function rulesBox() {
+    return `<details class="hl2-rules"><summary>How to play</summary><ul>
+      <li><b>Dealer</b> sees the next card and claims Higher or Lower — truth or lie. <b>Guesser</b> Trusts it or Calls it.</li>
+      <li>Right: the card's seconds go in the pot (riskier calls pay more). Then <b>Bank</b> it on the dealer or <b>Push</b>.</li>
+      <li>Catch a lie (Call it and be right): the dealer takes 25s at 100%.</li>
+      <li>Miss: half the pot backfires on you. Past the <b>danger line</b> you also lose a life and the dealer picks you a forfeit.</li>
+      <li>Bank ${view.knockout}s or more: <b>knockout</b> — the dealer loses a life too.</li>
+      <li><b>Space</b> escapes a vibe on you: −1 life and you pay the escape price shown. On your last life, escaping loses.</li>
+      <li><b>Mirror</b>: earned by holding on through a 25s+ pot at 50%+. Play it on a pot banked on you — the banker takes it too, and the first to press Space loses a life and pays both prices.</li>
+      <li><b>Double Down</b>: the dealer can double the pot after a Push, once per Heat level.</li>
+      <li><b>Snap</b> (a tie): you both take the pot. Last player with lives wins.</li>
+    </ul></details>`;
+  }
+
+  function overScreen() {
+    const o = view.over;
+    const won = o.winner === me();
+    let settle = '';
+    if (view.phase === 'settle') {
+      if (won) {
+        settle = `<div class="hl2-prompt">Before you settle up: move one item from your tab onto ${nm(o.loser)}'s?</div>
+          <div class="hl2-pick">${view.tabs[me()].map(x => `<button class="hl2-fcard" data-move="${x.id}">${esc(x.text)}</button>`).join('')}</div>
+          <button class="ghost" data-act="skip_move">Keep my tab as it is</button>`;
+      } else {
+        settle = `<div class="hl2-wait">${nm(o.winner)} may move one item from their tab onto yours…</div>`;
+      }
+    }
+    return `<div class="hl2-over">
+      <h2 class="${won ? 'hl2-win' : 'hl2-lose'}">${won ? '🏆 You win!' : '💀 You lose'}</h2>
+      <div class="hl2-dim">${esc(o.reason)}</div>
+      <div class="hl2-players">${playerBox(me())}${playerBox(opp())}</div>
+      ${o.moved ? `<div class="hl2-small">↪ ${nm(o.winner)} moved “${esc(o.moved)}” onto ${nm(o.loser)}'s tab.</div>` : ''}
+      ${settle}
+      ${view.phase === 'over' ? `<div class="hl2-prompt">Settle up — each of you pays your whole tab.</div>${tabsBox(true)}` : ''}
+      <button id="hl2-back">Back to Lobby</button>
+    </div>`;
+  }
+
+  function render() {
+    renderDisc();
+    if (closedBy) {
+      mainEl.innerHTML = `<div class="hl2-over"><h2>Game closed</h2><p>${nm(closedBy)} left the game.</p><button id="hl2-back">Back to Lobby</button></div>`;
+      mainEl.querySelector('#hl2-back').addEventListener('click', leave);
+      return;
+    }
+    if (!view) return;
+    // Keep <details> panels open across re-renders.
+    const wasOpen = new Set([...mainEl.querySelectorAll('details[open]')].map(d => d.className));
+    if (view.over) {
+      mainEl.innerHTML = overScreen();
+    } else {
+      mainEl.innerHTML = `
+        <div class="hl2-players">${playerBox(me())}${playerBox(opp())}</div>
+        ${statusRow()}
+        ${forfeitStrip()}
+        ${table()}
+        ${revealLine()}
+        ${potMeter()}
+        ${errMsg ? `<div class="hl2-err">${esc(errMsg)}</div>` : ''}
+        ${actions()}
+        ${vibePanel()}
+        ${tabsBox()}
+        ${logBox()}
+        ${rulesBox()}
+        <div style="text-align:center"><button class="ghost hl2-tapout" id="hl2-tapout">Tap Out (counts as a loss)</button></div>
+        ${instantModal()}`;
+    }
+    for (const d of mainEl.querySelectorAll('details')) if (wasOpen.has(d.className)) d.open = true;
+    tick();
+  }
+
+  // One delegated click handler for everything rendered into main.
+  mainEl.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.disabled) return;
+    const ds = b.dataset;
+    if (ds.claim) send('claim', { dir: ds.claim });
+    else if (ds.call) send('call', { trust: ds.call === 'trust' });
+    else if (ds.act) send(ds.act);
+    else if (ds.pick != null) send('pick', { index: Number(ds.pick) });
+    else if (ds.escape) send('escape', { vibeId: Number(ds.escape) });
+    else if (ds.mirror) send('mirror', { vibeId: Number(ds.mirror) });
+    else if (ds.instant) send('instant_done', { id: Number(ds.instant) });
+    else if (ds.linger) send('linger_done', { id: Number(ds.linger) });
+    else if (ds.move) send('move', { id: Number(ds.move) });
+    else if (b.id === 'hl2-back') leave();
+    else if (b.id === 'hl2-tapout') {
+      if (b.dataset.confirm) send('tap_out');
+      else { b.dataset.confirm = '1'; b.textContent = 'Really tap out? Click again'; }
+    }
   });
 
-  document.getElementById('hilo-vibe-btn').addEventListener('click', async () => {
-    const btn = document.getElementById('hilo-vibe-btn');
+  function leave() {
+    state.seed = null;
+    navigate(`#/session/${state.sessionId}`);
+  }
+
+  root.querySelector('#hl2-leave').addEventListener('click', () => {
+    if (view && !view.over) send('leave');
+    leave();
+  });
+
+  root.querySelector('#hl2-vibe-btn').addEventListener('click', async () => {
+    const btn = root.querySelector('#hl2-vibe-btn');
     if (haptics.isConnected()) return;
     btn.textContent = 'Connecting…';
     btn.disabled = true;
@@ -1101,49 +557,113 @@ export function renderHilo(root) {
       const dev = await haptics.connect();
       btn.textContent = dev ? `📳 ${dev.name}` : 'No device';
       btn.disabled = !!dev;
+      driving = null;
+      syncVibe();
     } catch {
       btn.textContent = 'Connect Vibe';
       btn.disabled = false;
     }
   });
 
-  document.getElementById('hilo-wave-btn')?.addEventListener('click', () => {
-    const enabled = !waveModeEnabled;
-    applyWaveMode(enabled);
-    if (playerCount > 1) socket.send({ type: MSG.HILO_WAVE_MODE, enabled });
-  });
-
-  document.getElementById('hilo-leave').addEventListener('click', () => {
-    state.seed = null;
-    navigate(`#/session/${state.sessionId}`);
-  });
-
-  // ── Cleanup ──────────────────────────────────────────────────────────────────
   window.addEventListener('hashchange', () => {
-    stopHiloVibe();
-    if (pauseDisplayInterval) { clearInterval(pauseDisplayInterval); pauseDisplayInterval = null; }
-    clearTimeout(feedbackTimer);
+    socket.removeEventListener(MSG.HILO_STATE, onState);
+    socket.removeEventListener(MSG.HILO_ERROR, onError);
+    socket.removeEventListener(MSG.HILO_CLOSED, onClosed);
+    socket.removeEventListener(MSG.JOINED, onJoined);
+    socket.removeEventListener(MSG.PEER_LEFT, onPeerLeft);
+    socket.removeEventListener(MSG.PEER_RECONNECTED, onPeerBack);
+    window.removeEventListener('vibe-panic', onPanic);
+    window.removeEventListener('keydown', onKey);
+    clearInterval(tickTimer);
+    clearTimeout(errTimer);
     vibeModeBarInstance.destroy();
-    window.removeEventListener('keydown', onKeydown);
-    socket.removeEventListener(MSG.HILO_GUESS,          onHiloGuess);
-    socket.removeEventListener(MSG.HILO_SPACEBAR,       onHiloSpacebar);
-    socket.removeEventListener(MSG.HILO_POWERUP_USE,    onHiloPowerUpUse);
-    socket.removeEventListener(MSG.HILO_SUBMIT,         onHiloSubmit);
-    socket.removeEventListener(MSG.HILO_PLAY_AGAIN,     onHiloPlayAgain);
-    socket.removeEventListener(MSG.HILO_VIBE_LEVEL,     onHiloVibeLevel);
-    socket.removeEventListener(MSG.HILO_VIBE_STOP,      onHiloVibeStop);
-    socket.removeEventListener(MSG.HILO_WAVE_MODE,      onHiloWaveMode);
-    socket.removeEventListener(MSG.PEER_LEFT,           onPeerLeft);
-    socket.removeEventListener(MSG.PEER_RECONNECTED,    onPeerReconnected);
+    stopLocal();
   }, { once: true });
 
-  // ── Initial render ────────────────────────────────────────────────────────────
-  renderState();
-  showFeedback(isMyTurn() ? 'You go first!' : `${escapeHtml(playerNames[currentRole])} goes first`, 'accent');
+  socket.send({ type: MSG.HILO_SYNC });
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[c]);
-}
+const CSS = `
+.hl2{display:flex;flex-direction:column;gap:12px;width:100%;max-width:680px;padding:16px 16px 80px;margin:0 auto}
+.hl2-title{flex:1;text-align:center;font-weight:800;font-size:18px;letter-spacing:.02em}
+.hl2-title span{color:var(--gold);font-weight:600;font-size:13px;margin-left:6px}
+#hl2-main{display:flex;flex-direction:column;gap:12px}
+.hl2-players{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.hl2-player{background:var(--panel);border:1px solid #25304d;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:4px}
+.hl2-player.hl2-active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.hl2-pname{font-weight:700}
+.hl2-me .hl2-pname{color:var(--accent)} .hl2-opp .hl2-pname{color:var(--gold)}
+.hl2-you{color:var(--muted);font-weight:400;font-size:12px}
+.hl2-hearts{color:#ff5577;letter-spacing:2px;font-size:16px}
+.hl2-lost{color:#3a4566}
+.hl2-tag{font-size:12px;align-self:flex-start;padding:2px 8px;border-radius:999px;background:#1c2540}
+.hl2-tag-g{color:var(--accent)} .hl2-tag-d{color:var(--gold)}
+.hl2-status{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.hl2-chip{font-size:12px;padding:4px 10px;border-radius:999px;background:#1a2238;border:1px solid #2a3556;color:var(--ink)}
+.hl2-chip-hot{background:#4a1424;border-color:#ff5577;color:#ffd0da}
+.hl2-heat-2,.hl2-heat-3,.hl2-heat-4{border-color:#ff9944}
+.hl2-heat-5,.hl2-heat-6,.hl2-heat-7,.hl2-heat-8{border-color:#ff5577;background:#3a1420}
+.hl2-table{display:flex;justify-content:center;align-items:center;gap:22px}
+.hl2-col{display:flex;flex-direction:column;align-items:center;gap:6px}
+.hl2-label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.hl2-card{width:96px;height:140px}
+.hl2-secret{outline:3px dashed var(--gold);outline-offset:3px}
+.hl2-q{font-size:40px;color:#3a4566;font-weight:800}
+.hl2-odds{display:flex;flex-direction:column;gap:4px;font-weight:700;font-size:15px;text-align:center}
+.hl2-claim{width:96px;height:140px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:18px;border:2px solid}
+.hl2-claim-higher{color:var(--accent);border-color:var(--accent);background:#0f2a2a}
+.hl2-claim-lower{color:var(--warn);border-color:var(--warn);background:#2a0f18}
+.hl2-reveal{text-align:center;font-size:14px;padding:6px 10px;border-radius:8px;background:#141c30}
+.hl2-reveal-correct{color:var(--accent)} .hl2-reveal-miss{color:var(--warn)} .hl2-reveal-snap{color:var(--gold)}
+.hl2-pot{background:var(--panel);border:1px solid #25304d;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.hl2-pot-head{display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:14px}
+.hl2-bar{position:relative;height:16px;border-radius:8px;background:#0c1222;border:1px solid #25304d;margin:10px 0 4px}
+.hl2-fill{height:100%;border-radius:8px;background:linear-gradient(90deg,#2bd6a8,#5cffd4);transition:width .3s}
+.hl2-fill-past{background:linear-gradient(90deg,#ff9944,#ff5577)}
+.hl2-line,.hl2-ko{position:absolute;top:-6px;bottom:-6px;width:2px;background:#ffcc44}
+.hl2-ko{background:#ff5577}
+.hl2-line span,.hl2-ko span{position:absolute;top:-14px;left:50%;transform:translateX(-50%);font-size:10px;white-space:nowrap;color:inherit}
+.hl2-line span{color:#ffcc44} .hl2-ko span{color:#ff5577}
+.hl2-dim{color:var(--muted)} .hl2-small{font-size:12px}
+.hl2-err{color:var(--warn);text-align:center;font-size:13px}
+.hl2-actions{display:flex;flex-direction:column;align-items:center;gap:10px;background:#10172a;border:1px solid #25304d;border-radius:12px;padding:12px}
+.hl2-prompt{text-align:center;font-size:15px}
+.hl2-wait{text-align:center;color:var(--muted);font-size:14px;padding:8px}
+.hl2-btns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.hl2-big{min-width:140px;padding:12px 18px;font-size:16px;font-weight:800;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:2px}
+.hl2-big span{font-size:11px;font-weight:500;opacity:.85}
+.hl2-big:disabled{opacity:.35;cursor:not-allowed}
+.hl2-up,.hl2-trust,.hl2-bank{background:#11806a} .hl2-down,.hl2-callit{background:#a3324c} .hl2-push{background:#2c3a66}
+.hl2-dd{background:#5a3a0a;border:1px solid var(--gold);color:#ffe7a8;padding:8px 14px;border-radius:8px;font-weight:700}
+.hl2-pick{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.hl2-fcard{max-width:250px;min-height:90px;text-align:left;background:#f6f1e4;color:#1a1a1a;border:2px solid #c9b98a;border-radius:10px;padding:10px 12px;font-size:14px;display:flex;flex-direction:column;gap:6px}
+.hl2-fcard:hover{border-color:var(--gold);transform:translateY(-2px)}
+.hl2-ftier{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#8a6d1e;font-weight:700}
+.hl2-vibes{display:flex;flex-direction:column;gap:8px}
+.hl2-vibe{background:#1a1428;border:1px solid #4a2c6a;border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:6px}
+.hl2-vibe-me{background:#2a1230;border-color:#ff5577;animation:hl2-throb 1.4s ease-in-out infinite}
+.hl2-vibe-mirror{border-color:var(--gold)}
+@keyframes hl2-throb{0%,100%{box-shadow:0 0 0 0 rgba(255,85,119,.35)}50%{box-shadow:0 0 0 6px rgba(255,85,119,0)}}
+.hl2-vibe-head{display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.hl2-price{font-size:13px;background:#f6f1e4;color:#1a1a1a;border-radius:6px;padding:6px 8px}
+.hl2-price .hl2-dim{color:#7a6a40}
+.hl2-btns-sm button{padding:6px 12px;font-size:13px}
+.hl2-esc{background:#7a1f33} .hl2-mirror-btn{background:#5a4a12;border:1px solid var(--gold)}
+.hl2-strip{background:#141a2c;border:1px dashed #3a4566;border-radius:10px;padding:8px 10px;display:flex;flex-direction:column;gap:4px}
+.hl2-linger{font-size:13px}
+.hl2-linger-me b{color:var(--accent)}
+.hl2-mini{padding:2px 8px;font-size:11px;margin-left:6px}
+.hl2-tabs,.hl2-rules{background:#10172a;border:1px solid #25304d;border-radius:10px;padding:8px 12px;font-size:13px}
+.hl2-tabs summary,.hl2-rules summary{cursor:pointer;color:var(--muted)}
+.hl2-tabcols{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:6px}
+.hl2-tabcols ul,.hl2-rules ul{margin:4px 0;padding-left:18px}
+.hl2-log{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:2px;max-height:150px;overflow:auto}
+.hl2-log-me{color:#b8c4e6}
+.hl2-fmodal{text-align:center;display:flex;flex-direction:column;gap:14px;align-items:center;max-width:380px}
+.hl2-ftext{font-size:20px;font-weight:700;line-height:1.35}
+.hl2-over{display:flex;flex-direction:column;gap:12px;align-items:center;text-align:center}
+.hl2-over .hl2-players{width:100%}
+.hl2-win{color:var(--accent)} .hl2-lose{color:var(--warn)}
+.hl2-tapout{font-size:12px;padding:6px 12px;opacity:.7}
+@media (max-width:520px){.hl2-table{gap:10px}.hl2-card,.hl2-claim{width:78px;height:114px}.hl2-big{min-width:120px}}
+`;

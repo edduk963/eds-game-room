@@ -16,6 +16,7 @@ import { renderEndurance } from './screens/endurance.js';
 import { renderTugOfWar } from './screens/tugofwar.js';
 import { renderDice } from './screens/dice.js';
 import { renderHilo } from './screens/hilo.js';
+import { renderHiloClassic } from './screens/hiloClassic.js';
 import { renderHilo1P } from './screens/hilo1p.js';
 import { renderSplitLoot } from './screens/splitloot.js';
 import { renderWizardIsland } from './screens/wizardisland.js';
@@ -107,7 +108,8 @@ function route() {
 
   if (hash === '#/hilo') {
     if (!state.seed) { navigate('#/'); return; }
-    renderHilo(app);
+    if (state.playerCount === 3) renderHiloClassic(app);
+    else renderHilo(app);
     return;
   }
 
@@ -258,6 +260,9 @@ socket.addEventListener('begin', (ev) => {
   state.hiloVibeRamp = ev.detail.hiloVibeRamp || 10;
   state.hiloLives = ev.detail.hiloLives || 3;
   state.hiloVibeTarget = ev.detail.hiloVibeTarget || 'both';
+  state.hiloLoadedPots = !!ev.detail.hiloLoadedPots;
+  state.hiloLastOrders = ev.detail.hiloLastOrders !== false;
+  state.hiloForfeitLines = ev.detail.hiloForfeitLines || [];
   state.playerCount = ev.detail.playerCount || 2;
   if (ev.detail.guest2Name) state.guest2Name = ev.detail.guest2Name;
   state.stlDifficulty = ev.detail.stlDifficulty || 'normal';
