@@ -22,6 +22,8 @@ const ROUNDS = [
   { loser: 'other', card: 'The Down Payment:' },
   { loser: 'ed',    card: 'The Down Payment:' },
   { loser: 'ed',    card: 'The Echo:' },
+  { loser: 'other', card: 'The other player controls your hands for {d3} minutes.' },
+  { loser: 'ed',    card: 'Suck your dildo or your fingers for 20 seconds.' },
   { loser: 'other', card: 'The Relay: You cum, but collect your cum. Then the other player cums, then you cum again — each of you controls the other\'s vibe while they finish. If you fail to cum a second time, you must eat what you collected.' },
 ];
 

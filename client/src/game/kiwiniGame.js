@@ -19,18 +19,18 @@ const ED_WON_ONLY = new Set(['swap']);
 const ED_LOST_ONLY = new Set(['ridebet']);
 // Round forfeits come up from a player's first draw. Every other category is an end-game
 // forfeit, mixed in once that player has done END_GAME_AFTER forfeits.
-const ROUND_CATS = new Set(['edge', 'toy', 'dildo', 'ridebet', 'vibe']);
+const ROUND_CATS = new Set(['edge', 'toy', 'handcontrol', 'dildo', 'ridebet', 'vibe']);
 export const END_GAME_AFTER = 2;
 
 // How often each category comes up, relative to the others. A category with no cards for a
 // player (e.g. dildo, for Ed) is simply skipped for them.
 const WEIGHTS = {
-  edge: 4, toy: 2, dildo: 3, ridebet: 3, vibe: 3, longvibe: 1, cum: 2, multicum: 1, cumeat: 1, control: 1,
+  edge: 4, toy: 2, handcontrol: 2, dildo: 3, ridebet: 3, vibe: 3, longvibe: 1, cum: 2, multicum: 1, cumeat: 1, control: 1,
   swap: 1, denial: 1, multiday: 1,
 };
 
 export const CATEGORY_LABELS = {
-  edge: 'Edging', toy: 'Toy play', dildo: 'Dildo', ridebet: 'Dildo bet', vibe: 'Vibe', longvibe: 'Long vibe', cum: 'Cum',
+  edge: 'Edging', toy: 'Toy play', handcontrol: 'Hand control', dildo: 'Dildo', ridebet: 'Dildo bet', vibe: 'Vibe', longvibe: 'Long vibe', cum: 'Cum',
   multicum: 'Multi cum', cumeat: 'Cum eating', control: 'Control', swap: 'Swap',
   denial: 'Denial', multiday: 'Multi-day',
 };
@@ -47,7 +47,7 @@ function parseCards(text) {
 
 const CARDS = parseCards(raw);
 
-// Every card with its index, for the test-mode panel's card picker.
+// Every card with its index, for matching the test-mode round order to cards.
 export const KIWINI_CARDS = CARDS.map((c, i) => ({ i, category: c.category, text: c.text }));
 
 export function isEd(name) {

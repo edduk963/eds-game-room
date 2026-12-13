@@ -1,13 +1,13 @@
 # Kiwini forfeits — the Dice game's strip + forfeit mode.
 #
 # One card per line: "[category] text". "you" is the player who lost the round.
-# Categories: edge, toy, vibe, longvibe, cum, denial, multiday — dealt to either player —
+# Categories: edge, toy, handcontrol, vibe, longvibe, cum, denial, multiday — dealt to either player —
 # dildo, multicum, cumeat, control — only dealt to the player who isn't named Ed — and
 # swap — only dealt when Ed won the round (the loser isn't Ed, and Ed didn't lose too) — and
 # ridebet — only dealt when Ed lost to the other player (Ed rides the dildo while they edge).
 # Every vibe is controlled by the player(s) not being vibed. 20-minute cards are banked, to be
 # claimed later by the controlling player (or either, when both are vibed).
-# Round forfeits (edge, toy, dildo, ridebet, vibe) can come up from a player's first forfeit; the rest
+# Round forfeits (edge, toy, handcontrol, dildo, ridebet, vibe) can come up from a player's first forfeit; the rest
 # are end-game forfeits, mixed in once that player has done 2 forfeits.
 # A card can carry a vibe length in seconds and who it buzzes (loser, other or both;
 # default loser): "[vibe 60] ..." runs the loser's vibe for 60s, "[longvibe 1200 both] ..."
@@ -33,6 +33,9 @@
 [toy] Cock ring on for the rest of the game.
 [toy] Edge with the cock ring on.
 [toy] The Jumping Jacks: {d3} pegs on, then 10 jumping jacks, full body on camera. Every peg that falls off goes back on and costs you an edge.
+[toy] Suck your dildo or your fingers for 20 seconds.
+
+[handcontrol] The other player controls your hands for {d3} minutes.
 
 [dildo] Edge with your dildo in.
 [dildo] Dildo in until your next loss.
