@@ -37,6 +37,7 @@ export function renderWheel(root) {
         <div id="wheel-count" class="wheel-count"></div>
       </div>
     </div>
+    <div id="wheel-rig" class="dice-rig" style="display:none"></div>
   `;
 
   const canvas = root.querySelector('#wheel-canvas');
@@ -46,7 +47,11 @@ export function renderWheel(root) {
   const resultEl = root.querySelector('#wheel-result');
   const countEl = root.querySelector('#wheel-count');
 
+  const rigEl = root.querySelector('#wheel-rig');
+
   let spinning = false;
+  // Test mode (Ctrl+Alt+T): the text of the item the next spin lands on, or null = random.
+  let rigItem = null;
   let currentAngle = 0;
   let animFrame = null;
 
@@ -133,9 +138,22 @@ export function renderWheel(root) {
     spinBtn.disabled = true;
     resultEl.style.display = 'none';
 
-    const extraSpins = 6 + Math.random() * 4;
-    const targetOffset = Math.random() * Math.PI * 2;
-    const totalRotation = extraSpins * Math.PI * 2 + targetOffset;
+    const TAU = Math.PI * 2;
+    let totalRotation;
+    const rigIdx = rigItem == null ? -1 : items.indexOf(rigItem);
+    rigItem = null; // one spin only
+    if (rigOpen()) renderRig();
+    if (rigIdx >= 0) {
+      // Land somewhere inside the chosen segment (not on its edges).
+      const slice = TAU / items.length;
+      const n = rigIdx * slice + slice * (0.15 + Math.random() * 0.7);
+      const target = -Math.PI / 2 - n;
+      const offset = (((target - currentAngle) % TAU) + TAU) % TAU;
+      totalRotation = (6 + Math.floor(Math.random() * 4)) * TAU + offset;
+    } else {
+      const extraSpins = 6 + Math.random() * 4;
+      totalRotation = extraSpins * TAU + Math.random() * TAU;
+    }
     const duration = 3500 + Math.random() * 1000;
     const startAngle = currentAngle;
     const startTime = performance.now();
@@ -178,8 +196,43 @@ export function renderWheel(root) {
     resultEl.style.borderColor = PALETTE[idx % PALETTE.length];
   }
 
+  // ── Test mode panel ──────────────────────────────────────────────
+  function rigOpen() { return rigEl.style.display !== 'none'; }
+
+  function renderRig() {
+    const items = getItems();
+    if (rigItem != null && !items.includes(rigItem)) rigItem = null;
+    const btn = (label, idx, sel) =>
+      `<button class="dice-rig-card${sel ? ' dice-rig-sel' : ''}" data-rig="${idx}">${escapeHtml(label)}</button>`;
+    rigEl.innerHTML = `
+      <div class="dice-rig-head"><strong>🧪 Test mode: next spin</strong>
+        <button class="ghost dice-rig-close" data-rig-close>Close</button></div>
+      <div class="dice-rig-dim" style="margin-bottom:6px;">Pick where the next spin lands. Used once, then back to random.</div>
+      ${btn('🎲 Random', -1, rigItem == null)}
+      ${items.length ? items.map((it, i) => btn(it, i, it === rigItem)).join('') : '<div class="dice-rig-dim">No items yet.</div>'}`;
+  }
+
+  rigEl.addEventListener('click', (e) => {
+    if (e.target.closest('[data-rig-close]')) { rigEl.style.display = 'none'; return; }
+    const b = e.target.closest('[data-rig]');
+    if (!b) return;
+    const idx = Number(b.dataset.rig);
+    rigItem = idx >= 0 ? (getItems()[idx] ?? null) : null;
+    rigEl.style.display = 'none'; // set outcome, then close
+  });
+
+  function onKey(e) {
+    if (!(e.ctrlKey && e.altKey && (e.key === 't' || e.key === 'T'))) return;
+    e.preventDefault();
+    if (rigOpen()) { rigEl.style.display = 'none'; return; }
+    renderRig();
+    rigEl.style.display = '';
+  }
+  window.addEventListener('keydown', onKey);
+
   // Redraw on textarea change
   textarea.addEventListener('input', () => {
+    if (rigOpen()) renderRig();
     saveForfeits(textarea.value);
     const items = getItems();
     countEl.textContent = items.length === 0 ? '' : `${items.length} item${items.length !== 1 ? 's' : ''}`;
@@ -193,6 +246,7 @@ export function renderWheel(root) {
 
   window.addEventListener('hashchange', () => {
     if (animFrame) cancelAnimationFrame(animFrame);
+    window.removeEventListener('keydown', onKey);
   }, { once: true });
 
   // Initial draw
