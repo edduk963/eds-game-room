@@ -30,6 +30,7 @@ export function renderLobby(root) {
   let selectedHiloLives = 5;
   let selectedHiloLoadedPots = false;
   let selectedHiloLastOrders = true;
+  let selectedHiloBluff = false;
   let selectedHiloForfeitLines = [];
   let selectedHiloVibeTarget = 'both';
   let selectedStlDifficulty = 'normal';
@@ -181,7 +182,7 @@ export function renderLobby(root) {
             <div class="game-tile-icon">🃏</div>
             <div>
               <div class="name-row"><span class="name">Hi-Lo</span><span class="vibe-badge">Vibe</span><span class="badge-1p">1P</span><span class="badge-3p">3P</span></div>
-              <div class="desc">Push your luck. The dealer sees the next card and claims higher or lower — truth or lie. Bank the pot on them or push on; miss and it backfires. Last one with lives wins.</div>
+              <div class="desc">Push your luck. Call higher or lower, then bank the pot on the other player or push on; miss and it backfires. Optional: the dealer bluffs about the next card. Last one with lives wins.</div>
             </div>
           </div>
           <div class="game-tile game-tile-selectable" data-game="beatdealer">
@@ -303,6 +304,13 @@ export function renderLobby(root) {
           <div class="mm-rounds-btns" id="hilo-lastorders-btns">
             <button class="mm-rounds-btn mm-rounds-selected" data-hilo-lastorders="on">On</button>
             <button class="mm-rounds-btn ghost" data-hilo-lastorders="off">Off</button>
+          </div>
+        </div>
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="On: the dealer sees the next card and claims Higher or Lower, truth or lie, and the guesser Trusts it or Calls it. Off: the guesser just calls Higher or Lower.">Dealer bluffs:</span>
+          <div class="mm-rounds-btns" id="hilo-bluff-btns">
+            <button class="mm-rounds-btn ghost" data-hilo-bluff="on">On</button>
+            <button class="mm-rounds-btn mm-rounds-selected" data-hilo-bluff="off">Off</button>
           </div>
         </div>
         <div class="mm-rounds-row" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:8px;">
@@ -1229,6 +1237,11 @@ export function renderLobby(root) {
         b.classList.toggle('mm-rounds-selected', sel);
         b.classList.toggle('ghost', !sel);
       });
+      root.querySelectorAll('[data-hilo-bluff]').forEach(b => {
+        const sel = (b.dataset.hiloBluff === 'on') === selectedHiloBluff;
+        b.classList.toggle('mm-rounds-selected', sel);
+        b.classList.toggle('ghost', !sel);
+      });
       const inp = root.querySelector('#hilo-forfeits-input');
       inp.disabled = state.role !== 'host';
       if (document.activeElement !== inp) inp.value = selectedHiloForfeitLines.join('\n');
@@ -1499,6 +1512,7 @@ export function renderLobby(root) {
     hiloVibeTarget: selectedHiloVibeTarget,
     hiloLoadedPots: selectedHiloLoadedPots,
     hiloLastOrders: selectedHiloLastOrders,
+    hiloBluff: selectedHiloBluff,
     hiloForfeitLines: selectedHiloForfeitLines,
     stlDifficulty: selectedStlDifficulty,
     stlForfeitCards: selectedStlForfeitCards,
@@ -1612,6 +1626,7 @@ export function renderLobby(root) {
     if (ev.detail.hiloVibeTarget)              selectedHiloVibeTarget = ev.detail.hiloVibeTarget;
     if (ev.detail.hiloLoadedPots !== undefined) selectedHiloLoadedPots = !!ev.detail.hiloLoadedPots;
     if (ev.detail.hiloLastOrders !== undefined) selectedHiloLastOrders = !!ev.detail.hiloLastOrders;
+    if (ev.detail.hiloBluff !== undefined)      selectedHiloBluff = !!ev.detail.hiloBluff;
     if (ev.detail.hiloForfeitLines)            selectedHiloForfeitLines = ev.detail.hiloForfeitLines;
     if (ev.detail.stlDifficulty)               selectedStlDifficulty = ev.detail.stlDifficulty;
     if (ev.detail.stlForfeitCards)             selectedStlForfeitCards = ev.detail.stlForfeitCards;
@@ -1730,6 +1745,7 @@ export function renderLobby(root) {
         selectedHiloVibeTarget = 'both';
         selectedHiloLoadedPots = false;
         selectedHiloLastOrders = true;
+        selectedHiloBluff = false;
         break;
       case 'beatdealer':
         selectedBtdGameMode = 'dealer';
@@ -2301,6 +2317,15 @@ export function renderLobby(root) {
     const btn = e.target.closest('[data-hilo-lastorders]');
     if (!btn) return;
     selectedHiloLastOrders = btn.dataset.hiloLastorders === 'on';
+    paintOptions();
+    sendConfig();
+  });
+
+  root.querySelector('#hilo-bluff-btns').addEventListener('click', (e) => {
+    if (state.role !== 'host') return;
+    const btn = e.target.closest('[data-hilo-bluff]');
+    if (!btn) return;
+    selectedHiloBluff = btn.dataset.hiloBluff === 'on';
     paintOptions();
     sendConfig();
   });

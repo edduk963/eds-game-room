@@ -1,6 +1,7 @@
 // Hi-Lo v2 "Push Your Luck" — server-authoritative engine (2 players). See HILO_V2.md.
 //
-// The dealer has to see the next card before the guesser does (Liar's Dealer), so the
+// With bluffing on, the dealer has to see the next card before the guesser does (Liar's
+// Dealer); with it off (the default) the guesser just calls Higher or Lower. Either way the
 // deck can't live on the clients: the server deals, and each player gets a view with only
 // what they're allowed to see (hiloView). Clients send actions (hiloAction).
 //
@@ -173,14 +174,16 @@ function rollDice(text, rng) {
 // ── Setup ────────────────────────────────────────────────────────────────────
 
 export function createHiloGame({ roles, names = {}, lives = 5, loadedPots = false, lastOrders = true,
-  forfeitLines = [], rng = Math.random, hooks = {} }) {
-  const pool = [...STARTER_FORFEITS, ...forfeitLines].map(parseForfeitLine).filter(Boolean);
+  bluff = false, forfeitLines = [], rng = Math.random, hooks = {} }) {
+  // Without bluffing there are no claims, so forfeits about claims (truth / must Call) are left out.
+  const pool = [...STARTER_FORFEITS, ...forfeitLines].map(parseForfeitLine).filter(Boolean)
+    .filter(c => bluff || !['truthClaim', 'mustCall'].includes(effectOf(c.text)));
   const g = {
     roles: [...roles],               // ['host', 'guest']
     names: { ...names },
     rng,
     hooks,
-    opts: { lives, loadedPots, lastOrders },
+    opts: { lives, loadedPots, lastOrders, bluff },
     pool,
     deck: newDeck(rng),
     current: null,
@@ -455,6 +458,7 @@ function doDouble(g, who) {
 }
 
 function doClaim(g, who, dir) {
+  if (!g.opts.bluff) return 'The dealer makes no claims in this game.';
   if (g.phase !== 'claim') return 'Not the time to claim.';
   if (who !== dealer(g)) return 'Only the dealer claims.';
   if (dir !== 'higher' && dir !== 'lower') return 'Claim Higher or Lower.';
@@ -466,6 +470,19 @@ function doClaim(g, who, dir) {
   g.phase = 'call';
   clearLingering(g, f => f.who === who && f.until === 'claim', 'claim made');
   return null;
+}
+
+// No bluffing: the guesser calls Higher or Lower straight away — played as trusting a claim
+// of that direction, so it can never count as catching a lie.
+function doGuess(g, who, dir) {
+  if (g.opts.bluff) return 'Wait for the dealer to claim.';
+  if (g.phase !== 'claim') return 'Not the time to guess.';
+  if (who !== g.guesser) return "It's not your guess.";
+  if (dir !== 'higher' && dir !== 'lower') return 'Guess Higher or Lower.';
+  g.claim = dir;
+  g.truthful = null;
+  g.phase = 'call';
+  return doCall(g, who, true);
 }
 
 function doCall(g, who, trust) {
@@ -495,7 +512,7 @@ function doCall(g, who, trust) {
     g.pot = round1(g.pot + add);
     g.streak++;
     g.intensity = currentIntensity(g);
-    const caught = !trust; // calling against the claim and being right means the claim was a lie
+    const caught = g.opts.bluff && !trust; // calling against the claim and being right means the claim was a lie
     g.reveal = { prev, card, guess, trust, claim: claimWas, result: 'correct', add, p, caught };
     log(g, `✓ ${cardName(card)} — ${nm(g, who)} was right (${Math.round(p * 100)}% call). +${add}s, pot ${g.pot}s.`);
     if (caught) {
@@ -722,6 +739,7 @@ export function hiloAction(g, who, msg) {
   switch (a) {
     case 'double':      err = blocked(g) || doDouble(g, who); break;
     case 'claim':       err = blocked(g) || doClaim(g, who, msg.dir); break;
+    case 'guess':       err = blocked(g) || doGuess(g, who, msg.dir); break;
     case 'call':        err = blocked(g) || doCall(g, who, !!msg.trust); break;
     case 'bank':        err = blocked(g) || doBank(g, who); break;
     case 'push':        err = blocked(g) || doPush(g, who); break;
@@ -766,7 +784,8 @@ export function hiloView(g, who) {
     minStreak: minStreak(g),
     current: pubCard(g.current),
     // Liar's Dealer: only the dealer sees the next card, and only while it's being claimed/called.
-    next: isDealer && inHand ? pubCard(g.deck[g.deck.length - 1]) : null,
+    bluff: g.opts.bluff,
+    next: g.opts.bluff && isDealer && inHand ? pubCard(g.deck[g.deck.length - 1]) : null,
     claim: g.phase === 'call' ? g.claim : null,
     truthful: isDealer && g.phase === 'call' ? g.truthful : null,
     odds: { higher: round1(odds(g, 'higher') * 100), lower: round1(odds(g, 'lower') * 100) },

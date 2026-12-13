@@ -287,7 +287,8 @@ export function renderHilo(root) {
     else if (r.result === 'correct') txt = `✓ ${r.card.name}${r.card.suit} — ${dirW(r.guess)} was right. +${fmtS(r.add)}${r.caught ? ' · 🤥 the claim was a lie!' : ''}`;
     else txt = `✗ ${r.card.name}${r.card.suit} — ${dirW(r.guess)} missed.`;
     const how = r.trust ? 'trusted' : 'called';
-    return `<div class="hl2-reveal hl2-reveal-${r.result}">${txt} <span class="hl2-dim">(claim ${dirW(r.claim)}, ${how})</span></div>`;
+    const tail = view.bluff ? ` <span class="hl2-dim">(claim ${dirW(r.claim)}, ${how})</span>` : '';
+    return `<div class="hl2-reveal hl2-reveal-${r.result}">${txt}${tail}</div>`;
   }
 
   function table() {
@@ -295,7 +296,7 @@ export function renderHilo(root) {
     let right;
     if (view.next && isD) {
       right = `<div class="hl2-col"><div class="hl2-label">Next card — only you see it</div>${cardHtml(view.next, 'hl2-secret')}</div>`;
-    } else if (view.phase === 'call' && view.claim) {
+    } else if (view.bluff && view.phase === 'call' && view.claim) {
       right = `<div class="hl2-col"><div class="hl2-label">${nm(view.dealer)} claims</div>
         <div class="hl2-claim hl2-claim-${view.claim}">${view.claim === 'higher' ? '▲ HIGHER' : '▼ LOWER'}</div></div>`;
     } else {
@@ -331,6 +332,20 @@ export function renderHilo(root) {
           </div></div>`;
       }
       return `<div class="hl2-actions"><div class="hl2-wait">${esc(p.why)} — ${nm(p.picker)} is picking a forfeit for ${p.victim === me() ? 'you' : nm(p.victim)}…</div></div>`;
+    }
+    if (view.phase === 'claim' && !view.bluff) {
+      const dd = iD && view.ddAvailable
+        ? `<button class="hl2-dd" data-act="double" title="Once per Heat level. If they bank you take double; if they miss they take the whole doubled pot.">✖2 Double Down (pot → ${fmtS(view.pot * 2)})</button>` : '';
+      if (iG) {
+        return `<div class="hl2-actions">
+          <div class="hl2-prompt">Higher or lower than ${view.current.name}${view.current.suit}?</div>
+          <div class="hl2-btns">
+            <button class="hl2-big hl2-up" data-guess="higher">▲ Higher<span>${Math.round(view.odds.higher)}%</span></button>
+            <button class="hl2-big hl2-down" data-guess="lower">▼ Lower<span>${Math.round(view.odds.lower)}%</span></button>
+          </div>
+        </div>`;
+      }
+      return `<div class="hl2-actions"><div class="hl2-wait">${nm(g)} is guessing higher or lower…</div>${dd}</div>`;
     }
     if (view.phase === 'claim') {
       if (iD) {
@@ -447,9 +462,9 @@ export function renderHilo(root) {
 
   function rulesBox() {
     return `<details class="hl2-rules"><summary>How to play</summary><ul>
-      <li><b>Dealer</b> sees the next card and claims Higher or Lower — truth or lie. <b>Guesser</b> Trusts it or Calls it.</li>
+      ${view.bluff ? `<li><b>Dealer</b> sees the next card and claims Higher or Lower — truth or lie. <b>Guesser</b> Trusts it or Calls it.</li>` : `<li><b>Guesser</b> calls Higher or Lower on the next card. The other player is the <b>dealer</b>.</li>`}
       <li>Right: the card's seconds go in the pot (riskier calls pay more). Then <b>Bank</b> it on the dealer or <b>Push</b>.</li>
-      <li>Catch a lie (Call it and be right): the dealer takes 25s at 100%.</li>
+      ${view.bluff ? '<li>Catch a lie (Call it and be right): the dealer takes 25s at 100%.</li>' : ''}
       <li>Miss: half the pot backfires on you. Past the <b>danger line</b> you also lose a life and the dealer picks you a forfeit.</li>
       <li>Bank ${view.knockout}s or more: <b>knockout</b> — the dealer loses a life too.</li>
       <li><b>Space</b> escapes a vibe on you: −1 life and you pay the escape price shown. On your last life, escaping loses.</li>
@@ -522,7 +537,8 @@ export function renderHilo(root) {
     if (!b) return;
     if (b.disabled) return;
     const ds = b.dataset;
-    if (ds.claim) send('claim', { dir: ds.claim });
+    if (ds.guess) send('guess', { dir: ds.guess });
+    else if (ds.claim) send('claim', { dir: ds.claim });
     else if (ds.call) send('call', { trust: ds.call === 'trust' });
     else if (ds.act) send(ds.act);
     else if (ds.pick != null) send('pick', { index: Number(ds.pick) });
