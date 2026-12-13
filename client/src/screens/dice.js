@@ -93,7 +93,7 @@ export function renderDice(root) {
       <div class="dice-header">
         <button class="ghost" id="dice-leave" style="padding:6px 14px;font-size:13px;">← Leave</button>
         <div class="dice-losses-display">${lossesHtml}</div>
-        <span id="dice-test-chip" class="dice-test-chip" style="display:none">🧪 Test</span>
+        <span id="dice-test-chip" class="dice-test-chip" style="display:none" title="Test mode">🧪</span>
         ${kiwini ? '<button id="dice-finish-btn" class="ghost" style="font-size:13px;padding:6px 12px;">Finish game</button>' : ''}
         <button id="dice-vibe-btn" class="ghost" style="font-size:13px;padding:6px 12px;">${haptics.isConnected() ? '📳' : 'Connect Vibe'}</button>
       </div>
