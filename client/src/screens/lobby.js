@@ -4,6 +4,7 @@ import { navigate } from '../main.js';
 import { MSG } from '../shared/messages.js';
 import * as haptics from '../haptics.js';
 import { initVibeModeBar } from '../vibeModeBar.js';
+import { openVibeControl } from '../vibeControl.js';
 import { DEFAULT_FORFEIT_LINES } from '../game/beatdealerGame.js';
 import { pairBudget as memPairBudget, fitsGrid as memFitsGrid } from '../game/memoryGame.js';
 
@@ -825,7 +826,7 @@ export function renderLobby(root) {
         <span id="vibe-hint" style="font-size:12px;color:#888;">Bluetooth: Chrome/Edge only &nbsp;·&nbsp; Intiface: requires Intiface Central running locally</span>
       </div>
       <div style="margin-top:8px;">
-        <button class="ghost" id="btn-test-vibe" style="font-size:13px;padding:8px 14px;">Test Vibe</button>
+        <button class="ghost" id="btn-test-vibe" style="font-size:13px;padding:8px 14px;" title="Pattern, speed and intensity for every device, with a live graph and Sync">🎛 Vibe Control</button>
       </div>
       <div id="vibe-mode-bar-slot" style="margin-top:8px;"></div>
       <div id="err" style="margin-top:8px;"></div>
@@ -2247,7 +2248,7 @@ export function renderLobby(root) {
   vibeIntifaceBtn.addEventListener('click', () => connectVibe('intiface', vibeIntifaceBtn));
 
   root.querySelector('#btn-test-vibe').addEventListener('click', () => {
-    openTestVibeOverlay(state, socket, haptics);
+    openVibeControl();
   });
 
   const vibeModeBarInstance = initVibeModeBar(root.querySelector('#vibe-mode-bar-slot'), { prepend: false });
@@ -2307,97 +2308,6 @@ function _renderNameEntry(root) {
 
 function showError(el, msg) {
   el.innerHTML = `<div class="error">${escapeHtml(msg)}</div>`;
-}
-
-function openTestVibeOverlay(state, socket, haptics) {
-  const myRole = state.role;
-  const myName = state.myName || 'You';
-  const is3 = !!state.guest2Name;
-
-  const allPlayers = [
-    { role: 'host',   name: state.hostName   || 'Host' },
-    { role: 'guest',  name: state.guestName  || 'Guest' },
-  ];
-  if (is3) allPlayers.push({ role: 'guest2', name: state.guest2Name || 'Guest 2' });
-  const others = allPlayers.filter(p => p.role !== myRole);
-
-  const myPanel = `
-    <div class="tv-panel">
-      <div class="tv-panel-name">${escapeHtml(myName)}</div>
-      <div class="tv-panel-label">Your device</div>
-      <div class="tv-level" id="tv-my-level">0%</div>
-      <input type="range" id="tv-my-slider" min="0" max="100" value="0" class="tv-slider tv-slider-mine">
-      <div class="tv-panel-hint">${haptics.isConnected() ? '📳 Connected' : 'No device — connect first'}</div>
-    </div>`;
-
-  const otherPanels = others.map(p => `
-    <div class="tv-panel">
-      <div class="tv-panel-name">${escapeHtml(p.name)}</div>
-      <div class="tv-panel-label">Their device</div>
-      <div class="tv-level tv-level-opp" id="tv-opp-level-${p.role}">0%</div>
-      <input type="range" id="tv-opp-slider-${p.role}" min="0" max="100" value="0" class="tv-slider tv-slider-opp" data-target="${p.role}">
-      <div class="tv-panel-hint">Sends vibe to ${escapeHtml(p.name)}</div>
-    </div>`).join('');
-
-  const overlay = document.createElement('div');
-  overlay.className = 'instructions-overlay';
-  overlay.innerHTML = `
-    <div class="instructions-box tv-box${is3 ? ' tv-box-3' : ''}">
-      <h2>Test Vibe</h2>
-      <p class="instructions-meta">Confirm all devices are working before the game starts.</p>
-      <div class="tv-vibe-bar-slot"></div>
-      <div class="tv-panels${is3 ? ' tv-panels-3' : ''}">
-        ${myPanel}${otherPanels}
-      </div>
-      <p class="tv-hint">All players can open this screen independently.</p>
-      <div class="actions" style="margin-top:16px;justify-content:center;">
-        <button id="tv-close">Done</button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(overlay);
-
-  // Pattern + tempo selectors — the base intensity sliders below preview whichever
-  // pattern/tempo is picked here via haptics.startTestPreview.
-  const vibeModeBarInstance = initVibeModeBar(overlay.querySelector('.tv-vibe-bar-slot'), { prepend: false });
-
-  const mySlider  = overlay.querySelector('#tv-my-slider');
-  const myLevelEl = overlay.querySelector('#tv-my-level');
-
-  mySlider.addEventListener('input', () => {
-    myLevelEl.textContent = `${mySlider.value}%`;
-    haptics.startTestPreview(mySlider.value / 100);
-  });
-
-  overlay.querySelectorAll('[data-target]').forEach(slider => {
-    slider.addEventListener('input', () => {
-      const target = slider.dataset.target;
-      const levelEl = overlay.querySelector(`#tv-opp-level-${target}`);
-      if (levelEl) levelEl.textContent = `${slider.value}%`;
-      socket.send({ type: MSG.VIBE_TEST, level: slider.value / 100, target });
-    });
-  });
-
-  // Another player testing my device — apply (previewing my own pattern/tempo pick) and
-  // reflect in my slider
-  const onVibeTest = (ev) => {
-    const level = ev.detail.level;
-    haptics.startTestPreview(level);
-    mySlider.value = Math.round(level * 100);
-    myLevelEl.textContent = `${mySlider.value}%`;
-  };
-  socket.addEventListener(MSG.VIBE_TEST, onVibeTest);
-
-  const close = () => {
-    haptics.stopTestPreview();
-    others.forEach(p => socket.send({ type: MSG.VIBE_TEST, level: 0, target: p.role }));
-    socket.removeEventListener(MSG.VIBE_TEST, onVibeTest);
-    vibeModeBarInstance.destroy();
-    overlay.remove();
-  };
-
-  overlay.querySelector('#tv-close').addEventListener('click', close);
-  window.addEventListener('hashchange', close, { once: true });
 }
 
 function escapeHtml(s) {

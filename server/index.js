@@ -888,6 +888,42 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    // Lobby Vibe Control screen. The server remembers who has it open, each player's
+    // level and the shared (synced) settings, so a screen opened late catches up.
+    if (msg.type === 'vibe_ctrl') {
+      const ROLES = ['host', 'guest', 'guest2'];
+      s.vibeCtrl = s.vibeCtrl || { open: {}, levels: {}, sync: null };
+      const vc = s.vibeCtrl;
+      const lvl = (x) => Math.max(0, Math.min(1, Number(x) || 0));
+      if (msg.kind === 'get') {
+        ws.send(JSON.stringify({ type: 'vibe_ctrl', kind: 'state', open: vc.open, levels: vc.levels, sync: vc.sync }));
+        return;
+      }
+      if (msg.kind === 'presence') {
+        vc.open[role] = !!msg.open;
+        if (!msg.open) vc.levels[role] = 0;
+        broadcast(s, { type: 'vibe_ctrl', kind: 'presence', role, open: !!msg.open }, ws);
+        return;
+      }
+      if (msg.kind === 'level' && ROLES.includes(msg.target)) {
+        vc.levels[msg.target] = lvl(msg.level);
+        broadcast(s, { type: 'vibe_ctrl', kind: 'level', target: msg.target, level: vc.levels[msg.target], from: role }, ws);
+        return;
+      }
+      if (msg.kind === 'sync') {
+        vc.sync = msg.on ? {
+          on: true,
+          mode: VALID_VIBE_MODES.has(msg.mode) ? msg.mode : 'wave',
+          tempo: VALID_VIBE_TEMPOS.has(msg.tempo) ? msg.tempo : 1,
+          level: lvl(msg.level),
+          seed: (Number(msg.seed) >>> 0) || 1,
+        } : null;
+        broadcast(s, { type: 'vibe_ctrl', kind: 'sync', sync: vc.sync, from: role }, ws);
+        return;
+      }
+      return;
+    }
+
     // Hard stop: relay to every other client in the session, whatever game is running.
     if (msg.type === 'vibe_panic') {
       broadcast(s, { type: 'vibe_panic', role }, ws);
@@ -1643,6 +1679,11 @@ wss.on('connection', (ws) => {
   ws.on('close', () => {
     clearInterval(pingInterval);
     const s = sessionId ? getSession(sessionId) : null;
+    if (s && role && s.vibeCtrl?.open?.[role]) {
+      s.vibeCtrl.open[role] = false;
+      s.vibeCtrl.levels[role] = 0;
+      broadcast(s, { type: 'vibe_ctrl', kind: 'presence', role, open: false }, ws);
+    }
     if (s && role) {
       s._reconnectTimers = s._reconnectTimers || {};
       s._reconnectTimers[role] = setTimeout(() => {

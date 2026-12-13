@@ -24,6 +24,7 @@ export const MSG = {
   FORFEIT_INTENSITY: 'forfeit_intensity',
   FORFEIT_TOGGLE: 'forfeit_toggle',
   VIBE_TEST: 'vibe_test',
+  VIBE_CTRL: 'vibe_ctrl', // lobby Vibe Control screen
   LOBBY_CONFIG: 'lobby_config',
   EDGE_PAUSE: 'edge_pause',
   EDGE_READY: 'edge_ready',

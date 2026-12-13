@@ -468,8 +468,32 @@ export function startTestPreview(base) {
   }
 }
 
+// Vibe Control screen: loop a pattern at `base` intensity. `shared` = { mode, seed, tempo }
+// runs one pattern identically on every synced device; null = this player's own
+// pattern/tempo. Unlike startTestPreview, moving the slider doesn't restart the pattern —
+// the driver is only rebuilt when the pattern itself changes.
+let _previewKey = null;
+export function startPatternPreview(base, shared = null) {
+  if (blocked()) return;
+  _testPreviewBase = Math.max(0, Math.min(1, base));
+  if (_testPreviewBase === 0) { stopTestPreview(); return; }
+  const key = shared ? `s:${shared.mode}:${shared.seed}:${shared.tempo}` : `own:${_getVibeMode()}`;
+  if (key !== _previewKey || !_waveVibeMode) {
+    if (shared) setSharedPattern(shared.mode, shared.seed, shared.tempo);
+    else setWaveVibeMode(true);
+    _previewKey = key;
+  }
+  if (!_testPreviewInterval) {
+    vibe(waveIntensity(_testPreviewBase));
+    _testPreviewInterval = setInterval(() => {
+      vibe(waveIntensity(_testPreviewBase));
+    }, 100);
+  }
+}
+
 export function stopTestPreview() {
   if (_testPreviewInterval) { clearInterval(_testPreviewInterval); _testPreviewInterval = null; }
+  _previewKey = null;
   _testPreviewBase = 0;
   _waveVibeMode = false;
   _drivePattern = null;
