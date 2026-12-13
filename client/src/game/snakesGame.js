@@ -1,5 +1,5 @@
 import { makeRng, rngInt, rngPick } from './seededRng.js';
-import { AI_FORFEIT_LINES } from './aiForfeits.js';
+import { MASTER_CARDS, VIPERS_CARDS, mixTier3 } from './forfeitLists.js';
 
 export const BOARD_SIZES = { short: 60, standard: 100, long: 150 };
 export const COLS = { short: 6, standard: 10, long: 10 };
@@ -89,15 +89,22 @@ export function buildPowerupDeck(seed, selfOnly) {
   return deck;
 }
 
-export function buildForfeitDeck(seed, categories, customLines, aiList = false) {
+// lists: { master, vipers, tier3Pct } — which shared forfeit lists go in, and what share of
+// their cards are tier 3 (the host's own custom lines are never thinned out). A bare `true`
+// (the old "AI list" switch) means the master list at its full natural mix.
+export function buildForfeitDeck(seed, categories, customLines, lists = false) {
   const rng = makeRng((seed ^ 0xcafebabe) >>> 0);
   const deck = [];
-  // ai: true marks cards from the AI list — in Endurance those can be voted away (redraw).
-  const lines = [...(customLines || []).map(l => [l, false]), ...(aiList ? AI_FORFEIT_LINES : []).map(l => [l, true])];
-  for (const [line, ai] of lines) {
+  const opts = lists === true ? { master: true } : (lists || {});
+  for (const line of customLines || []) {
     const m = line.match(/^\[([123])\]\s*(.*)/);
-    if (m) deck.push({ tier: parseInt(m[1]), text: m[2].trim(), category: 'custom', ...(ai && { ai: true }) });
-    else if (line.trim()) deck.push({ tier: 1, text: line.trim(), category: 'custom', ...(ai && { ai: true }) });
+    if (m) deck.push({ tier: parseInt(m[1]), text: m[2].trim(), category: 'custom' });
+    else if (line.trim()) deck.push({ tier: 1, text: line.trim(), category: 'custom' });
+  }
+  // ai: true marks cards from the shared lists — in Endurance those can be voted away (redraw).
+  const listCards = [...(opts.master ? MASTER_CARDS : []), ...(opts.vipers ? VIPERS_CARDS : [])];
+  for (const c of mixTier3(listCards, opts.tier3Pct, seed)) {
+    deck.push({ tier: c.tier, text: c.text, category: 'custom', ai: true });
   }
   // Custom lines are mixed into the full built-in deck rather than replacing it, so a
   // host's typed-in forfeits show up alongside the standard categories instead of

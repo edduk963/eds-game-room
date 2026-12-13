@@ -1,5 +1,6 @@
 import rawForfeits from './beatdealerForfeits.txt?raw';
 import { makeRng, rngInt } from './seededRng.js';
+import { MASTER_CARDS, mixTier3 } from './forfeitLists.js';
 
 // Each forfeit line may carry a difficulty tier: "[1] text" .. "[3] text".
 // We strip the prefix for display and keep a text → tier lookup alongside.
@@ -102,7 +103,16 @@ function parseForfeitLine(line) {
 // list (array of raw lines, optionally "[n]"-prefixed) it replaces the built-in
 // forfeits; vibe forfeits are always mixed in. Both clients derive the same
 // order from the shared seed.
-export function buildForfeitPool(seed, customForfeits = null) {
+// Roll {dN} placeholders once, while building the pool, so both clients show the same numbers.
+function rollPlaceholders(text, rng) {
+  return text
+    .replace(/\{d(\d+)\}/g, (_, n) => String(rngInt(rng, 1, Math.max(1, +n))))
+    .replace(/\b1 (game|time|minute|day|edge|peg|ball smack)s\b/g, '1 $1');
+}
+
+// lists: { master, tier3Pct } — add the shared master list alongside this game's own forfeits,
+// with tier-3 cards sampled to the chosen share.
+export function buildForfeitPool(seed, customForfeits = null, lists = null) {
   const rng = makeRng((seed ^ 0xDEADBEEF) >>> 0);
   // Reset to just the built-in tiers before applying this game's custom overrides — otherwise
   // a tier registered by a previous game (same tab, different forfeit list) lingers forever
@@ -121,6 +131,14 @@ export function buildForfeitPool(seed, customForfeits = null) {
       });
   }
   if (!base || base.length === 0) base = [...ORIGINAL_FORFEITS];
+  if (lists && lists.master) {
+    const diceRng = makeRng(((seed >>> 0) ^ 0x5bd1e995) >>> 0);
+    for (const c of mixTier3(MASTER_CARDS, lists.tier3Pct, seed)) {
+      const text = rollPlaceholders(c.text, diceRng);
+      if (!FORFEIT_TIERS.has(text)) FORFEIT_TIERS.set(text, c.tier);
+      base.push(text);
+    }
+  }
   const vibeEntries = VIBE_DURATIONS.map(n => `Vibe ${n}s`);
   return shuffle([...base, ...vibeEntries], rng);
 }

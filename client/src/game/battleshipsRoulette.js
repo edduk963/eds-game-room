@@ -1,4 +1,5 @@
 import { makeRng, rngInt } from './seededRng.js';
+import { ROULETTE_MASTER_CARDS } from './forfeitLists.js';
 
 // Battleships "Forfeit Roulette": one end-of-game forfeit is always showing. Whatever is
 // showing when the last ship sinks is what gets paid — by the loser, or (rare "twist"
@@ -127,8 +128,11 @@ export function level3Chance(progress) {
 // at the same moments (game start, then once per non-final sink) with the same progress.
 export function createRouletteDealer(seed) {
   const rng = makeRng(((seed >>> 0) ^ 0x7a3c51e9) >>> 0);
-  const l2 = shuffle(rng, LEVEL2.map((text, i) => ({ id: `l2-${i}`, text })));
-  const l3 = shuffle(rng, LEVEL3.map((text, i) => ({ id: `l3-${i}`, text })));
+  // Shared master-list cards are written from the payer's side ("you", "the other player"),
+  // so they're shown as "The loser: …" — the other player is then the winner.
+  const master = ROULETTE_MASTER_CARDS.map((c, i) => ({ id: `m-${i}`, tier: c.tier, text: `The loser: ${c.text}` }));
+  const l2 = shuffle(rng, [...LEVEL2.map((text, i) => ({ id: `l2-${i}`, text })), ...master.filter(c => c.tier < 3)]);
+  const l3 = shuffle(rng, [...LEVEL3.map((text, i) => ({ id: `l3-${i}`, text })), ...master.filter(c => c.tier >= 3)]);
   const win = shuffle(rng, WINNER_PAYS.map((text, i) => ({ id: `w-${i}`, text })));
   return {
     draw(progress) {

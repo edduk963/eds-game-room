@@ -300,6 +300,10 @@ socket.addEventListener('begin', (ev) => {
   state.snlAmbient = !!ev.detail.snlAmbient;
   state.snlTapOut = !!ev.detail.snlTapOut;
   state.snlAiList = !!ev.detail.snlAiList;
+  state.snlVipersList = !!ev.detail.snlVipersList;
+  state.snlTier3Pct = (v => Number.isFinite(+v) ? Math.min(100, Math.max(0, Math.round(+v))) : 25)(ev.detail.snlTier3Pct);
+  state.btdMasterList = !!ev.detail.btdMasterList;
+  state.btdTier3Pct = (v => Number.isFinite(+v) ? Math.min(100, Math.max(0, Math.round(+v))) : 25)(ev.detail.btdTier3Pct);
   state.memMode = ev.detail.memMode || 'versus';
   state.memForfeitLines = ev.detail.memForfeitLines || [];
   state.memVibeDurations = ev.detail.memVibeDurations || [];

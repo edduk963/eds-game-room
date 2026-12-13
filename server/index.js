@@ -46,6 +46,8 @@ function hiloPushAll(s) {
 }
 const cleanLines = (arr, max = 100) => (Array.isArray(arr)
   ? arr.filter(c => typeof c === 'string').map(c => c.slice(0, 240)).slice(0, max) : []);
+// Tier-3 share (%) for the shared forfeit lists; anything unusable falls back to 25.
+const clampPct = v => (Number.isFinite(+v) && v !== null && v !== '' ? Math.min(100, Math.max(0, Math.round(+v))) : 25);
 
 // Wildcard: map a socket role to its seat ('P' Planner / 'W' Wildcard / null spectator).
 function wcWho(s, role) {
@@ -355,6 +357,10 @@ wss.on('connection', (ws) => {
       const snlAmbient = !!msg.snlAmbient;
       const snlTapOut = !!msg.snlTapOut;
       const snlAiList = !!msg.snlAiList;
+      const snlVipersList = !!msg.snlVipersList;
+      const snlTier3Pct = clampPct(msg.snlTier3Pct);
+      const btdMasterList = !!msg.btdMasterList;
+      const btdTier3Pct = clampPct(msg.btdTier3Pct);
       const validMemModes = ['versus', 'solo', 'watched'];
       const memMode = validMemModes.includes(msg.memMode) ? msg.memMode : 'versus';
       const memForfeitLines = Array.isArray(msg.memForfeitLines) ? msg.memForfeitLines.filter(c => typeof c === 'string').map(c => c.slice(0, 200)).slice(0, 60) : [];
@@ -396,7 +402,7 @@ wss.on('connection', (ws) => {
       }
       s.edgeMode = edgeMode;
       const guest2Name = s.guest2?.name ?? (cqBotEnabled ? 'Computer' : null);
-      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, hiloLoadedPots, hiloLastOrders, hiloForfeitLines, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, bsTurns, bsMines, bsRoulette, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
+      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, hiloLoadedPots, hiloLastOrders, hiloForfeitLines, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, bsTurns, bsMines, bsRoulette, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, snlVipersList, snlTier3Pct, btdMasterList, btdTier3Pct, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
       return;
     }
 
@@ -509,6 +515,10 @@ wss.on('connection', (ws) => {
         snlAmbient: !!msg.snlAmbient,
         snlTapOut: !!msg.snlTapOut,
         snlAiList: !!msg.snlAiList,
+        snlVipersList: !!msg.snlVipersList,
+        snlTier3Pct: clampPct(msg.snlTier3Pct),
+        btdMasterList: !!msg.btdMasterList,
+        btdTier3Pct: clampPct(msg.btdTier3Pct),
         memMode: ['versus', 'solo', 'watched'].includes(msg.memMode) ? msg.memMode : 'versus',
         memForfeitLines: Array.isArray(msg.memForfeitLines) ? msg.memForfeitLines.filter(c => typeof c === 'string').map(c => c.slice(0, 200)).slice(0, 60) : [],
         memVibeDurations: Array.isArray(msg.memVibeDurations) ? msg.memVibeDurations.filter(n => Number.isFinite(n)).map(n => Math.max(1, Math.min(600, Math.round(n)))).slice(0, 30) : [],
@@ -917,8 +927,15 @@ wss.on('connection', (ws) => {
           tempo: VALID_VIBE_TEMPOS.has(msg.tempo) ? msg.tempo : 1,
           level: lvl(msg.level),
           seed: (Number(msg.seed) >>> 0) || 1,
+          trim: vc.sync?.trim || {}, // per-player +/- on the shared level survives pattern changes
         } : null;
         broadcast(s, { type: 'vibe_ctrl', kind: 'sync', sync: vc.sync, from: role }, ws);
+        return;
+      }
+      if (msg.kind === 'trim' && vc.sync && ROLES.includes(msg.target)) {
+        const t = Math.max(-0.5, Math.min(0.5, Number(msg.trim) || 0));
+        vc.sync.trim[msg.target] = t;
+        broadcast(s, { type: 'vibe_ctrl', kind: 'trim', target: msg.target, trim: t, from: role }, ws);
         return;
       }
       return;

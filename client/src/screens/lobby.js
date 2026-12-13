@@ -6,6 +6,7 @@ import * as haptics from '../haptics.js';
 import { initVibeModeBar } from '../vibeModeBar.js';
 import { openVibeControl } from '../vibeControl.js';
 import { DEFAULT_FORFEIT_LINES } from '../game/beatdealerGame.js';
+import { MASTER_CARDS, VIPERS_CARDS, DEFAULT_TIER3_PCT, maxTier3Pct } from '../game/forfeitLists.js';
 import { pairBudget as memPairBudget, fitsGrid as memFitsGrid } from '../game/memoryGame.js';
 
 export function renderLobby(root) {
@@ -75,7 +76,11 @@ export function renderLobby(root) {
   let selectedSnlForfeitLines = [];
   let selectedSnlAmbient = false;
   let selectedSnlTapOut = false;
-  let selectedSnlAiList = false;
+  let selectedSnlAiList = false;   // "Master list" switch (kept under its old name)
+  let selectedSnlVipersList = false;
+  let selectedSnlTier3Pct = DEFAULT_TIER3_PCT;
+  let selectedBtdMasterList = false;
+  let selectedBtdTier3Pct = DEFAULT_TIER3_PCT;
   let selectedMemMode = 'versus';
   let selectedMemForfeitLines = [];
   let selectedMemVibeDurations = [];
@@ -560,6 +565,18 @@ export function renderLobby(root) {
             style="width:100%;box-sizing:border-box;resize:vertical;font-size:13px;line-height:1.5;padding:8px 10px;border-radius:8px;border:1px solid #2a3556;background:#0f1626;color:var(--ink);font-family:inherit;"></textarea>
           <div id="btd-forfeits-count" style="font-size:11px;color:var(--muted);text-align:right;"></div>
         </div>
+        <div class="mm-rounds-row" style="margin-top:6px;">
+          <span title="Adds ${MASTER_CARDS.length} shared forfeits that work in any game. For 2+ players — in a 3-player game, you pick who &quot;the other player&quot; is.">Master list:</span>
+          <div class="mm-rounds-btns" id="btd-master-btns">
+            <button class="mm-rounds-btn ghost" data-btd-master="on">On</button>
+            <button class="mm-rounds-btn mm-rounds-selected" data-btd-master="off">Off</button>
+          </div>
+        </div>
+        <div class="mm-rounds-row" id="btd-tier3-row" style="margin-top:4px;gap:8px;">
+          <span title="Share of tier-3 (heaviest) master-list cards, picked at random. Tier-3 forfeits make the dealer play higher cards.">Tier 3 cards:</span>
+          <input type="range" id="btd-tier3" min="0" max="100" step="5" style="flex:1;min-width:120px;accent-color:var(--accent);">
+            <span id="btd-tier3-val" style="min-width:42px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;"></span>
+        </div>
       </div>
       <div id="dice-config" style="display:none">
         <div class="mm-rounds-row">
@@ -766,11 +783,23 @@ export function renderLobby(root) {
             style="width:100%;box-sizing:border-box;resize:vertical;font-size:13px;line-height:1.5;padding:8px 10px;border-radius:8px;border:1px solid #2a3556;background:#0f1626;color:var(--ink);font-family:inherit;"></textarea>
         </div>
         <div class="mm-rounds-row" style="margin-top:4px;">
-          <span title="Adds 98 extra forfeits (AI generated) to the deck alongside the built-in cards and your custom lines.">AI generated list:</span>
+          <span title="Adds ${MASTER_CARDS.length} shared forfeits that work in any game. For 2+ players — in a 3-player game, you pick who &quot;the other player&quot; is.">Master list:</span>
           <div class="mm-rounds-btns" id="snl-ailist-btns">
             <button class="mm-rounds-btn ghost" data-snl-ailist="on">On</button>
             <button class="mm-rounds-btn mm-rounds-selected" data-snl-ailist="off">Off</button>
           </div>
+        </div>
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="Adds ${VIPERS_CARDS.length} forfeits tied to the board — vipers, vines, rolls and turns.">Vipers &amp; Vines list:</span>
+          <div class="mm-rounds-btns" id="snl-vipers-btns">
+            <button class="mm-rounds-btn ghost" data-snl-vipers="on">On</button>
+            <button class="mm-rounds-btn mm-rounds-selected" data-snl-vipers="off">Off</button>
+          </div>
+        </div>
+        <div class="mm-rounds-row" id="snl-tier3-row" style="margin-top:4px;gap:8px;">
+          <span title="Share of tier-3 (heaviest) cards taken from the lists above, picked at random. Your custom lines are always kept.">Tier 3 cards:</span>
+          <input type="range" id="snl-tier3" min="0" max="100" step="5" style="flex:1;min-width:120px;accent-color:var(--accent);">
+            <span id="snl-tier3-val" style="min-width:42px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums;"></span>
         </div>
         <div id="snl-ambient-row" class="mm-rounds-row" style="margin-top:4px;display:none;">
           <span>Ambient vibe:</span>
@@ -935,6 +964,17 @@ export function renderLobby(root) {
   const snlTapOutRow = root.querySelector('#snl-tapout-row');
   const snlTapOutBtns = root.querySelector('#snl-tapout-btns');
   const snlAiListBtns = root.querySelector('#snl-ailist-btns');
+  const snlVipersBtns = root.querySelector('#snl-vipers-btns');
+  const snlTier3Row = root.querySelector('#snl-tier3-row');
+  const snlTier3Input = root.querySelector('#snl-tier3');
+  const snlTier3Val = root.querySelector('#snl-tier3-val');
+  const btdMasterBtns = root.querySelector('#btd-master-btns');
+  const btdTier3Row = root.querySelector('#btd-tier3-row');
+  const btdTier3Input = root.querySelector('#btd-tier3');
+  const btdTier3Val = root.querySelector('#btd-tier3-val');
+  // The lists can only reach their natural tier-3 share; above that the slider says so.
+  const snlTier3Max = () => maxTier3Pct([...(selectedSnlAiList ? MASTER_CARDS : []), ...(selectedSnlVipersList ? VIPERS_CARDS : [])]);
+  const tier3Label = (pct, max) => (pct > max ? `${pct}% (max ${max}%)` : `${pct}%`);
   const memConfig = root.querySelector('#memory-config');
   const memModeRow = root.querySelector('#mem-mode-row');
   const memModeBtns = root.querySelector('#mem-mode-btns');
@@ -992,6 +1032,16 @@ export function renderLobby(root) {
       b.disabled = state.role !== 'host';
     });
     btdForfeitsInput.disabled = state.role !== 'host';
+    btdMasterBtns.querySelectorAll('[data-btd-master]').forEach(b => {
+      const sel = (b.dataset.btdMaster === 'on') === selectedBtdMasterList;
+      b.classList.toggle('mm-rounds-selected', sel);
+      b.classList.toggle('ghost', !sel);
+      b.disabled = state.role !== 'host';
+    });
+    btdTier3Row.style.display = selectedBtdMasterList ? 'flex' : 'none';
+    if (document.activeElement !== btdTier3Input) btdTier3Input.value = String(selectedBtdTier3Pct);
+    btdTier3Input.disabled = state.role !== 'host';
+    btdTier3Val.textContent = tier3Label(selectedBtdTier3Pct, maxTier3Pct(MASTER_CARDS));
     // Don't clobber the host's caret while they're typing.
     if (document.activeElement !== btdForfeitsInput) {
       btdForfeitsInput.value = selectedBtdForfeits.join('\n');
@@ -1310,6 +1360,16 @@ export function renderLobby(root) {
         b.classList.toggle('ghost', !sel);
         b.disabled = state.role !== 'host';
       });
+      snlVipersBtns.querySelectorAll('[data-snl-vipers]').forEach(b => {
+        const sel = (b.dataset.snlVipers === 'on') === selectedSnlVipersList;
+        b.classList.toggle('mm-rounds-selected', sel);
+        b.classList.toggle('ghost', !sel);
+        b.disabled = state.role !== 'host';
+      });
+      snlTier3Row.style.display = (selectedSnlAiList || selectedSnlVipersList) ? 'flex' : 'none';
+      if (document.activeElement !== snlTier3Input) snlTier3Input.value = String(selectedSnlTier3Pct);
+      snlTier3Input.disabled = state.role !== 'host';
+      snlTier3Val.textContent = tier3Label(selectedSnlTier3Pct, snlTier3Max());
       snlTapOutBtns.querySelectorAll('[data-snl-tapout]').forEach(b => {
         const sel = (b.dataset.snlTapout === 'on') === selectedSnlTapOut;
         b.classList.toggle('mm-rounds-selected', sel);
@@ -1467,6 +1527,10 @@ export function renderLobby(root) {
     snlAmbient: selectedSnlAmbient,
     snlTapOut: selectedSnlTapOut,
     snlAiList: selectedSnlAiList,
+    snlVipersList: selectedSnlVipersList,
+    snlTier3Pct: selectedSnlTier3Pct,
+    btdMasterList: selectedBtdMasterList,
+    btdTier3Pct: selectedBtdTier3Pct,
     memMode: selectedMemMode,
     memForfeitLines: selectedMemForfeitLines,
     memVibeDurations: selectedMemVibeDurations,
@@ -1574,6 +1638,10 @@ export function renderLobby(root) {
     if (ev.detail.snlAmbient !== undefined)         selectedSnlAmbient = !!ev.detail.snlAmbient;
     if (ev.detail.snlTapOut !== undefined)          selectedSnlTapOut = !!ev.detail.snlTapOut;
     if (ev.detail.snlAiList !== undefined)          selectedSnlAiList = !!ev.detail.snlAiList;
+    if (ev.detail.snlVipersList !== undefined)      selectedSnlVipersList = !!ev.detail.snlVipersList;
+    if (ev.detail.snlTier3Pct !== undefined)        selectedSnlTier3Pct = ev.detail.snlTier3Pct;
+    if (ev.detail.btdMasterList !== undefined)      selectedBtdMasterList = !!ev.detail.btdMasterList;
+    if (ev.detail.btdTier3Pct !== undefined)        selectedBtdTier3Pct = ev.detail.btdTier3Pct;
     if (ev.detail.memMode)                          selectedMemMode = ev.detail.memMode;
     if (ev.detail.memForfeitLines)                  selectedMemForfeitLines = ev.detail.memForfeitLines;
     if (ev.detail.memVibeDurations)                 selectedMemVibeDurations = ev.detail.memVibeDurations;
@@ -1852,6 +1920,26 @@ export function renderLobby(root) {
     sendConfig();
   });
 
+  // Tier-3 sliders: the label follows the thumb live; the value is sent when it's let go.
+  const wireTier3 = (input, label, set, max) => {
+    input.addEventListener('input', () => { label.textContent = tier3Label(+input.value, max()); });
+    input.addEventListener('change', () => {
+      if (state.role !== 'host') return;
+      set(Math.min(100, Math.max(0, Math.round(+input.value) || 0)));
+      paintOptions();
+      sendConfig();
+    });
+  };
+  wireTier3(snlTier3Input, snlTier3Val, v => { selectedSnlTier3Pct = v; }, snlTier3Max);
+  wireTier3(btdTier3Input, btdTier3Val, v => { selectedBtdTier3Pct = v; }, () => maxTier3Pct(MASTER_CARDS));
+  btdMasterBtns.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-btd-master]');
+    if (!btn || state.role !== 'host') return;
+    selectedBtdMasterList = btn.dataset.btdMaster === 'on';
+    paintOptions();
+    sendConfig();
+  });
+
   btdForfeitsInput.addEventListener('input', () => {
     if (state.role !== 'host') return;
     selectedBtdForfeits = btdForfeitsInput.value
@@ -2077,6 +2165,8 @@ export function renderLobby(root) {
     if (tapOutBtn) { selectedSnlTapOut = tapOutBtn.dataset.snlTapout === 'on'; paintOptions(); sendConfig(); return; }
     const aiListBtn = e.target.closest('[data-snl-ailist]');
     if (aiListBtn) { selectedSnlAiList = aiListBtn.dataset.snlAilist === 'on'; paintOptions(); sendConfig(); return; }
+    const vipersBtn = e.target.closest('[data-snl-vipers]');
+    if (vipersBtn) { selectedSnlVipersList = vipersBtn.dataset.snlVipers === 'on'; paintOptions(); sendConfig(); return; }
   });
 
   stlConfig.addEventListener('click', (e) => {

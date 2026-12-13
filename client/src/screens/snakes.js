@@ -28,9 +28,9 @@ export function renderSnakes(root) {
 // ─────────────────────────────────────────────────────────────────────────────
 function renderController(root) {
   const board = generateBoard(state.seed, {
-    boardSize: state.snlBoardSize, density: state.snlDensity, coopBetray: false, aiList: !!state.snlAiList,
+    boardSize: state.snlBoardSize, density: state.snlDensity, coopBetray: false, aiList: !!(state.snlAiList || state.snlVipersList),
   });
-  const forfeitDeck = buildForfeitDeck(state.seed, state.snlForfeitCards, state.snlForfeitLines, state.snlAiList);
+  const forfeitDeck = buildForfeitDeck(state.seed, state.snlForfeitCards, state.snlForfeitLines, { master: !!state.snlAiList, vipers: !!state.snlVipersList, tier3Pct: state.snlTier3Pct });
   let forfeitIdx = 0;
   const positions = { host: 1 };
 
@@ -226,13 +226,13 @@ function renderClimber(root) {
           snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut,
           playerCount, role, forfeitDuration } = state;
 
-  const board = generateBoard(seed, { boardSize: snlBoardSize, density: snlDensity, coopBetray: snlCoopBetray, aiList: !!state.snlAiList });
+  const board = generateBoard(seed, { boardSize: snlBoardSize, density: snlDensity, coopBetray: snlCoopBetray, aiList: !!(state.snlAiList || state.snlVipersList) });
   const { n, snakes, ladders, forfeitTiles, pickupTiles, forkTiles } = board;
 
   const isSolo    = snlMode === 'solo';
   const isWatched = snlMode === 'watched';
 
-  const forfeitDeck = buildForfeitDeck(seed, snlForfeitCards, snlForfeitLines, state.snlAiList);
+  const forfeitDeck = buildForfeitDeck(seed, snlForfeitCards, snlForfeitLines, { master: !!state.snlAiList, vipers: !!state.snlVipersList, tier3Pct: state.snlTier3Pct });
   const powerupDeck = buildPowerupDeck(seed, isSolo || isWatched);
 
   // In Watched mode only the host (climber) ever runs this view — the guest is a
@@ -286,7 +286,7 @@ function renderClimber(root) {
   // get a Redraw button; once EVERY player still in the game has voted for the same key,
   // each client discards it and a new one is drawn. Keys: `card:<drawIdx>` / `joint:<n>`.
   // A mirror (Mirror powerup or "mirror the next forfeit" card) carries over to the new card.
-  const cardRedrawOn  = !!state.snlAiList && !isSolo && !isWatched;
+  const cardRedrawOn  = !!(state.snlAiList || state.snlVipersList) && !isSolo && !isWatched;
   const jointRedrawOn = isEndurance;
   const mirroredBy = new Map();       // drawIdx → mirror-card holders that card used up
   const redrawVotes = new Map();      // key → Set of roles that voted

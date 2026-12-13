@@ -65,6 +65,10 @@ export const state = {
   snlAmbient: false,
   snlTapOut: false,
   snlAiList: false,
+  snlVipersList: false,
+  snlTier3Pct: 25,
+  btdMasterList: false,
+  btdTier3Pct: 25,
   unoSpecialPacks: [],
   wcPlanner: 'host',
   memMode: 'versus',
@@ -147,6 +151,10 @@ export function reset() {
   state.snlAmbient = false;
   state.snlTapOut = false;
   state.snlAiList = false;
+  state.snlVipersList = false;
+  state.snlTier3Pct = 25;
+  state.btdMasterList = false;
+  state.btdTier3Pct = 25;
   state.wcPlanner = 'host';
   state.memMode = 'versus';
   state.memForfeitLines = [];

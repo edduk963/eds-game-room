@@ -29,18 +29,29 @@ let openInstance = null;
 export function openVibeControl() {
   if (openInstance) return;
   const me = state.role;
-  const players = [{ role: 'host', name: state.hostName || 'Host' }];
-  if (state.guestName) players.push({ role: 'guest', name: state.guestName });
-  if (state.guest2Name) players.push({ role: 'guest2', name: state.guest2Name });
-  // Me first.
-  players.sort((a, b) => (a.role === me ? -1 : b.role === me ? 1 : 0));
+  // The player list follows the lobby, so someone who joins after this screen was opened
+  // still gets their own panel and slider.
+  const players = [];
+  const levels = {};
+  function loadPlayers() {
+    const list = [{ role: 'host', name: state.hostName || 'Host' }];
+    if (state.guestName) list.push({ role: 'guest', name: state.guestName });
+    if (state.guest2Name) list.push({ role: 'guest2', name: state.guest2Name });
+    list.sort((a, b) => (a.role === me ? -1 : b.role === me ? 1 : 0)); // me first
+    players.splice(0, players.length, ...list);
+    for (const r of Object.keys(levels)) if (!list.some(p => p.role === r)) delete levels[r];
+    for (const p of list) if (!(p.role in levels)) levels[p.role] = 0;
+  }
+  loadPlayers();
   const nameOf = (r) => esc(players.find(p => p.role === r)?.name || r);
 
   const open = { [me]: true };
-  const levels = Object.fromEntries(players.map(p => [p.role, 0]));
   let sync = null; // { on, mode, tempo, level, seed }
 
   const send = (kind, extra = {}) => socket.send({ type: MSG.VIBE_CTRL, kind, ...extra });
+  // In sync mode each player's level is the shared level plus their own adjustment.
+  const trimOf = (r) => sync?.trim?.[r] || 0;
+  const syncLevelOf = (r) => (sync ? Math.max(0, Math.min(1, sync.level + (sync.level > 0 ? trimOf(r) : 0))) : 0);
   const modeOf = (r) => state.vibeModes?.[r] || 'random';
   const tempoOf = (r) => state.vibeTempo?.[r] || 1;
 
@@ -55,7 +66,7 @@ export function openVibeControl() {
   let myRunning = false;
   function applyMine() {
     if (!haptics.isConnected()) return;
-    const lvl = sync?.on ? sync.level : (levels[me] || 0);
+    const lvl = sync?.on ? syncLevelOf(me) : (levels[me] || 0);
     if (lvl <= 0) {
       if (myRunning) { haptics.stopTestPreview(); myRunning = false; }
       return;
@@ -70,6 +81,7 @@ export function openVibeControl() {
   const graphs = new Map(); // key → { canvas, driver, cfgKey, buf, head, acc }
   function graphCfg(key) {
     if (key === 'sync') return { mode: sync.mode, tempo: sync.tempo, level: sync.level, seed: sync.seed };
+    if (key.startsWith('sync:')) return { mode: sync.mode, tempo: sync.tempo, level: syncLevelOf(key.slice(5)), seed: sync.seed };
     return { mode: modeOf(key), tempo: tempoOf(key), level: levels[key] || 0, seed: null };
   }
   function ensureDriver(gr, cfg) {
@@ -187,12 +199,45 @@ export function openVibeControl() {
       </div>`;
   }
 
+  const trimText = (t) => (t > 0 ? `+${Math.round(t * 100)}` : t < 0 ? `−${Math.round(-t * 100)}` : '±0');
+  function syncPlayerPanelHtml(p) {
+    const r = p.role;
+    const isMe = r === me;
+    const t = trimOf(r);
+    const note = isMe
+      ? (haptics.isConnected() ? '📳 Your device is connected' : '⚠ No device connected — connect one in the lobby first')
+      : (open[r] ? `📳 ${nameOf(r)} has this screen open` : `💤 ${nameOf(r)} doesn't have this screen open — they won't feel it`);
+    return `
+      <div class="vc-panel ${isMe ? 'vc-me' : ''}" data-panel="${r}">
+        <div class="vc-head"><b>${nameOf(r)}</b>${isMe ? ' <span class="vc-dim">(you)</span>' : ''}
+          <span class="vc-dim vc-eff" data-eff="${r}">gets ${Math.round(syncLevelOf(r) * 100)}%</span></div>
+        <div class="vc-graph"><canvas data-graph="sync:${r}"></canvas><span class="vc-now"></span></div>
+        <div class="vc-row" title="Raise or lower this player's intensity against the shared level">
+          <span class="vc-dim" style="font-size:12px">Less</span>
+          <input type="range" min="-50" max="50" step="5" value="${Math.round(t * 100)}" class="vc-slider" data-trim="${r}">
+          <span class="vc-dim" style="font-size:12px">More</span>
+          <span class="vc-lvl" data-trimlbl="${r}">${trimText(t)}</span>
+          <button class="ghost vc-stop" data-trimreset="${r}">Even</button>
+        </div>
+        <div class="vc-note">${note}</div>
+      </div>`;
+  }
+
+  function waitingPanelHtml() {
+    return `
+      <div class="vc-panel vc-waiting">
+        <div class="vc-head"><b>Player 2</b></div>
+        <div class="vc-graph vc-graph-empty"><span>Waiting for the other player to join…</span></div>
+        <div class="vc-note">Their pattern, speed and slider appear here as soon as they join the lobby.</div>
+      </div>`;
+  }
+
   function syncPanelHtml() {
     const lvl = Math.round(sync.level * 100);
     const who = players.map(p => (open[p.role] ? nameOf(p.role) : `<span class="vc-dim">${nameOf(p.role)} (screen closed)</span>`)).join(' · ');
     return `
       <div class="vc-panel vc-sync-panel">
-        <div class="vc-head"><b>🔗 Everyone</b> <span class="vc-dim">— one pattern, same beat on every device</span></div>
+        <div class="vc-head"><b>🔗 Shared</b> <span class="vc-dim">— one pattern, same beat on every device</span></div>
         <div class="vc-graph vc-graph-big"><canvas data-graph="sync"></canvas><span class="vc-now"></span></div>
         <div class="vc-row">
           ${patternSelect('data-sync="mode"', sync.mode)}
@@ -216,12 +261,15 @@ export function openVibeControl() {
           </label>
         </div>
         <p class="vc-dim vc-intro">${sync?.on
-          ? 'Anyone can change the shared pattern, speed and intensity.'
+          ? 'Anyone can change the shared pattern, speed and intensity. Each player’s own slider turns them up or down against it.'
           : 'Set each player’s pattern, speed and intensity. Pattern and speed also carry into games.'}
           The grey line is the pattern at full strength, and the filled area is what the device gets.</p>
-        <div class="vc-panels ${sync?.on ? '' : `vc-n${players.length}`}">
-          ${sync?.on ? syncPanelHtml() : players.map(panelHtml).join('')}
+        <div class="vc-panels ${sync?.on ? '' : `vc-n${Math.max(2, players.length)}`}">
+          ${sync?.on ? syncPanelHtml() : players.map(panelHtml).join('') + (players.length < 2 ? waitingPanelHtml() : '')}
         </div>
+        ${sync?.on ? `<div class="vc-panels vc-n${Math.max(2, players.length)}" style="margin-top:12px">
+          ${players.map(syncPlayerPanelHtml).join('') + (players.length < 2 ? waitingPanelHtml() : '')}
+        </div>` : ''}
         <div class="actions" style="margin-top:14px;justify-content:center;gap:10px;">
           <button class="ghost vc-stopall" id="vc-stopall">■ Stop all</button>
           <button id="vc-close">Done</button>
@@ -238,6 +286,12 @@ export function openVibeControl() {
       setIf(overlay.querySelector('[data-sync="mode"]'), sync.mode);
       setIf(overlay.querySelector('[data-sync="tempo"]'), String(sync.tempo));
       setIf(overlay.querySelector('[data-sync="level"]'), String(Math.round(sync.level * 100)));
+      const sl = overlay.querySelector('[data-lvl="sync"]'); if (sl) sl.textContent = `${Math.round(sync.level * 100)}%`;
+      for (const p of players) {
+        setIf(overlay.querySelector(`[data-trim="${p.role}"]`), String(Math.round(trimOf(p.role) * 100)));
+        const tl = overlay.querySelector(`[data-trimlbl="${p.role}"]`); if (tl) tl.textContent = trimText(trimOf(p.role));
+        const ef = overlay.querySelector(`[data-eff="${p.role}"]`); if (ef) ef.textContent = `gets ${Math.round(syncLevelOf(p.role) * 100)}%`;
+      }
       const l = overlay.querySelector('[data-lvl="sync"]'); if (l) l.textContent = `${Math.round(sync.level * 100)}%`;
       return;
     }
@@ -259,8 +313,15 @@ export function openVibeControl() {
     if (r === me) applyMine();
   }
   function pushSync() {
-    send('sync', sync ? { on: true, mode: sync.mode, tempo: sync.tempo, level: sync.level, seed: sync.seed } : { on: false });
+    send('sync', sync ? { on: true, mode: sync.mode, tempo: sync.tempo, level: sync.level, seed: sync.seed, trim: sync.trim } : { on: false });
     applyMine();
+  }
+  function setTrim(r, t) {
+    if (!sync) return;
+    sync.trim = { ...(sync.trim || {}), [r]: t };
+    send('trim', { target: r, trim: t });
+    applyMine();
+    refreshControls();
   }
   function stopAll() {
     if (sync?.on) { sync.level = 0; pushSync(); }
@@ -276,8 +337,10 @@ export function openVibeControl() {
       setLevel(el.dataset.role, v);
     } else if (el.dataset.sync === 'level') {
       sync.level = el.value / 100;
-      const l = overlay.querySelector('[data-lvl="sync"]'); if (l) l.textContent = `${el.value}%`;
       pushSync();
+      refreshControls();
+    } else if (el.dataset.trim) {
+      setTrim(el.dataset.trim, el.value / 100);
     }
   });
 
@@ -286,7 +349,7 @@ export function openVibeControl() {
     if (el.id === 'vc-sync') {
       if (el.checked) {
         const start = Math.max(...players.map(p => levels[p.role] || 0)) || 0.3;
-        sync = { on: true, mode: modeOf(me) === 'random' ? 'wave' : modeOf(me), tempo: tempoOf(me), level: start, seed: (Math.random() * 0xffffffff) >>> 0 };
+        sync = { on: true, mode: modeOf(me) === 'random' ? 'wave' : modeOf(me), tempo: tempoOf(me), level: start, seed: (Math.random() * 0xffffffff) >>> 0, trim: {} };
       } else {
         sync = null;
         for (const p of players) setLevel(p.role, 0); // nobody jumps to an old solo level
@@ -317,6 +380,7 @@ export function openVibeControl() {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.stop) { setLevel(b.dataset.stop, 0); refreshControls(); }
+    else if (b.dataset.trimreset) setTrim(b.dataset.trimreset, 0);
     else if (b.id === 'vc-stopall') stopAll();
     else if (b.id === 'vc-close') close();
   });
@@ -340,6 +404,11 @@ export function openVibeControl() {
       levels[m.target] = m.level;
       if (m.target === me) applyMine();
       refreshControls();
+    } else if (m.kind === 'trim') {
+      if (!sync) return;
+      sync.trim = { ...(sync.trim || {}), [m.target]: m.trim };
+      applyMine();
+      refreshControls();
     } else if (m.kind === 'sync') {
       const was = !!sync?.on;
       sync = m.sync?.on ? m.sync : null;
@@ -357,7 +426,17 @@ export function openVibeControl() {
     refreshControls();
   };
 
+  // Someone joined or left the lobby: rebuild the panels (the lobby has already updated state).
+  const onLobby = () => {
+    const before = players.map(p => p.role + p.name).join();
+    loadPlayers();
+    if (players.map(p => p.role + p.name).join() !== before) { render(); send('get'); }
+  };
+  const onLeft = () => setTimeout(onLobby, 0);
+
   socket.addEventListener(MSG.VIBE_CTRL, onCtrl);
+  socket.addEventListener(MSG.LOBBY, onLobby);
+  socket.addEventListener(MSG.PEER_LEFT, onLeft);
   window.addEventListener('vibe-modes-updated', onModes);
   window.addEventListener('vibe-panic', onPanic);
 
@@ -367,6 +446,8 @@ export function openVibeControl() {
     haptics.stopTestPreview();
     send('presence', { open: false });
     socket.removeEventListener(MSG.VIBE_CTRL, onCtrl);
+    socket.removeEventListener(MSG.LOBBY, onLobby);
+    socket.removeEventListener(MSG.PEER_LEFT, onLeft);
     window.removeEventListener('vibe-modes-updated', onModes);
     window.removeEventListener('vibe-panic', onPanic);
     window.removeEventListener('hashchange', close);
@@ -411,4 +492,7 @@ const CSS = `
 .vc-stop{padding:5px 10px;font-size:12px}
 .vc-stopall{border-color:var(--warn);color:var(--warn)}
 .vc-note{font-size:12px;color:var(--muted)}
+.vc-eff{float:right;font-size:12px;font-weight:700;color:var(--gold)}
+.vc-waiting{border-style:dashed;opacity:.75}
+.vc-graph-empty{display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--muted)}
 `;

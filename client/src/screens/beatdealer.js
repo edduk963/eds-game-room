@@ -62,7 +62,7 @@ export function renderBeatDealer(root) {
   }
   freshDeal();
 
-  const forfeitQueue = buildForfeitPool(state.seed, state.btdForfeits);
+  const forfeitQueue = buildForfeitPool(state.seed, state.btdForfeits, { master: !!state.btdMasterList, tier3Pct: state.btdTier3Pct });
   let forfeitPos = 0;
 
   let roundIndex = 0;
