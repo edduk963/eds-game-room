@@ -48,6 +48,7 @@ export function renderLobby(root) {
   let selectedWiWinCondition = 'normal';
   let selectedWiSpellLimit = 5;
   let selectedDiceVibeRule = 'lowest';
+  let selectedDiceKiwini = false;
   let selectedLcTimer = false;
   let selectedLcMinutes = 10;
   let selectedLcDeckSize = 2;
@@ -586,6 +587,13 @@ export function renderLobby(root) {
             <button class="mm-rounds-btn ghost" data-dice-rule="all_but_winner" title="Everyone except the highest roller suffers">All but winner</button>
           </div>
         </div>
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="Strip + forfeit mode: losers take off one of 3 items of clothing per loss, then draw a forfeit card on every loss once naked. Dildo, cum-eating and multi-cum cards only go to the player not named Ed.">Kiwini:</span>
+          <div class="mm-rounds-btns" id="dice-kiwini-btns">
+            <button class="mm-rounds-btn ghost" data-dice-kiwini="on">On</button>
+            <button class="mm-rounds-btn mm-rounds-selected" data-dice-kiwini="off">Off</button>
+          </div>
+        </div>
       </div>
       <div id="lc-config" style="display:none">
         <div style="font-size:12px;color:var(--muted);line-height:1.55;margin-bottom:10px;">
@@ -935,6 +943,7 @@ export function renderLobby(root) {
   const lcRewardBtns = root.querySelector('#lc-reward-btns');
   const diceConfig = root.querySelector('#dice-config');
   const diceRuleBtns = root.querySelector('#dice-rule-btns');
+  const diceKiwiniBtns = root.querySelector('#dice-kiwini-btns');
   const bsConfig = root.querySelector('#bs-config');
   const bsGridBtns = root.querySelector('#bs-grid-btns');
   const bsVibeBtns = root.querySelector('#bs-vibe-mult-btns');
@@ -1094,6 +1103,12 @@ export function renderLobby(root) {
       const sel = b.dataset.diceRule === selectedDiceVibeRule;
       b.classList.toggle('mm-rounds-selected', sel);
       b.classList.toggle('ghost', !sel);
+    });
+    diceKiwiniBtns.querySelectorAll('[data-dice-kiwini]').forEach(b => {
+      const sel = (b.dataset.diceKiwini === 'on') === selectedDiceKiwini;
+      b.classList.toggle('mm-rounds-selected', sel);
+      b.classList.toggle('ghost', !sel);
+      b.disabled = state.role !== 'host';
     });
     lcConfig.style.display = (selectedGame === 'lastcall' && !isRandomLocked) ? 'block' : 'none';
     lcMinutesRow.style.display = selectedLcTimer ? 'flex' : 'none';
@@ -1501,6 +1516,7 @@ export function renderLobby(root) {
     wiWinCondition: selectedWiWinCondition,
     wiSpellLimit: selectedWiSpellLimit,
     diceVibeRule: selectedDiceVibeRule,
+    diceKiwini: selectedDiceKiwini,
     lcTimer: selectedLcTimer,
     lcMinutes: selectedLcMinutes,
     lcDeckSize: selectedLcDeckSize,
@@ -1613,6 +1629,7 @@ export function renderLobby(root) {
     if (ev.detail.wiWinCondition)              selectedWiWinCondition = ev.detail.wiWinCondition;
     if (ev.detail.wiSpellLimit !== undefined)  selectedWiSpellLimit = ev.detail.wiSpellLimit;
     if (ev.detail.diceVibeRule)                selectedDiceVibeRule = ev.detail.diceVibeRule;
+    if (ev.detail.diceKiwini !== undefined)    selectedDiceKiwini = !!ev.detail.diceKiwini;
     if (ev.detail.lcTimer !== undefined)       selectedLcTimer = !!ev.detail.lcTimer;
     if (ev.detail.lcMinutes)                   selectedLcMinutes = ev.detail.lcMinutes;
     if (ev.detail.lcDeckSize !== undefined)        selectedLcDeckSize = ev.detail.lcDeckSize;
@@ -2020,6 +2037,15 @@ export function renderLobby(root) {
     const btn = e.target.closest('[data-wi-limit]');
     if (!btn) return;
     selectedWiSpellLimit = parseInt(btn.dataset.wiLimit, 10);
+    paintOptions();
+    sendConfig();
+  });
+
+  diceKiwiniBtns.addEventListener('click', (e) => {
+    if (state.role !== 'host') return;
+    const btn = e.target.closest('[data-dice-kiwini]');
+    if (!btn) return;
+    selectedDiceKiwini = btn.dataset.diceKiwini === 'on';
     paintOptions();
     sendConfig();
   });

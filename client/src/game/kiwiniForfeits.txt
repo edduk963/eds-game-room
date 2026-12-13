@@ -1,0 +1,88 @@
+# Kiwini forfeits — the Dice game's strip + forfeit mode.
+#
+# One card per line: "[category] text". "you" is the player who lost the round.
+# Categories: edge, toy, vibe, longvibe, cum, denial, multiday — dealt to either player —
+# dildo, multicum, cumeat, control — only dealt to the player who isn't named Ed — and
+# swap — only dealt when Ed won the round (the loser isn't Ed, and Ed didn't lose too) — and
+# ridebet — only dealt when Ed lost to the other player (they ride their dildo while Ed edges).
+# Every vibe is controlled by the player(s) not being vibed. 20-minute cards are banked, to be
+# claimed later by the controlling player (or either, when both are vibed).
+# Round forfeits (edge, toy, dildo, ridebet, vibe) can come up from a player's first forfeit; the rest
+# are end-game forfeits, mixed in once that player has done 2 forfeits.
+# A card can carry a vibe length in seconds and who it buzzes (loser, other or both;
+# default loser): "[vibe 60] ..." runs the loser's vibe for 60s, "[longvibe 1200 both] ..."
+# runs both players' vibes for 20 minutes. An optional by-loser / by-other says who controls it
+# (and holds it, if it's banked) — otherwise it's whoever isn't being vibed.
+# Long cards (5 minutes or more) are banked and owed after the game: Finish game opens the bank to
+# claim them. Their controller can pause a running one and the time left goes back in the bank.
+# {d6}-style placeholders are rolled when the card is drawn. Lines starting with # are ignored.
+
+[edge] Edge once.
+[edge] Edge {d3} times in a row.
+[edge] Edge, then hold on the edge for 30 seconds.
+[edge] Edge with your eyes closed, the other player counting you down from 20.
+[edge] Stroke to the edge, hands off for 30 seconds, then edge again.
+[edge] Edge standing up, legs apart, full body on camera.
+[edge] The Echo: Get to the edge and hold there — give {d6} strokes on the edge without going over. Go over and it's ruined.
+[edge] The Down Payment: Owe {d3} edges, done before your next game together.
+
+[toy] {d3} pegs on until your next loss.
+[toy] A peg on each nipple for 5 minutes.
+[toy] Cock ring on for the rest of the game.
+[toy] Edge with the cock ring on.
+
+[dildo] Edge with your dildo in.
+[dildo] Dildo in until your next loss.
+[dildo] Dildo in for the rest of the game.
+[dildo] The Rider: Ride your dildo on camera for {d60} seconds.
+[dildo] The Rider: Ride your dildo while you edge {d3} times.
+[dildo] The Multiplier: Dice show {d6} and {d6} — squats down onto your dildo equal to the two multiplied.
+[dildo] The Rodeo: Ride your dildo and stroke with the vibe at max for {d6} minutes — cum before the time is up and it's ruined.
+
+[vibe 15] 15 seconds of vibe — the other player controls the intensity.
+[vibe 15] 15 seconds of vibe — the other player controls the intensity, starting at max.
+[vibe 30] 30 seconds of vibe — the other player controls the intensity.
+[vibe 30] 30 seconds of vibe — the other player controls the intensity — then edge.
+[vibe 45] 45 seconds of vibe, hands behind your back — the other player controls the intensity.
+[vibe 60] 1 minute of vibe — the other player controls the intensity.
+
+[ridebet] The Saddle Bet: The other player rides their dildo while you edge — if it comes out before you finish your edge, they edge too.
+[ridebet] The Long Saddle: The other player rides their dildo while you edge {d3} times — every time it comes out before you finish, they owe an edge.
+
+[longvibe 1200] Owed after the game: 20 minutes of vibe for you, claimed by the other player whenever they like — they control the intensity.
+[longvibe 1200 other] Owed after the game: 20 minutes of vibe for the other player, claimed by you whenever you like — you control the intensity.
+[longvibe 1800 both by-loser] Owed after the game: 30 minutes of vibe for both of you, run whenever you like in bursts of your choosing — both vibes synced, and you control the intensity.
+
+[control 1200] The Handover: Owed after the game, claimed by the other player whenever they like — for 20 minutes, they control you: your vibe, your toys, your hands and what you wear.
+
+[swap 1200 both] The Swap: Owed after the game, claimed by either of you — for 20 minutes, the other player controls all your toys, and you control their vibe.
+
+[cum] The Hedonist: Cum right now on the vibe, the other player setting the intensity — then keep playing.
+[cum] Cum now by hand, on camera, no stopping.
+[cum] The Lucky Roll: The die shows {d6} — on a 6, cum now; anything else, edge that many times.
+[cum] The Quickdraw: You have 60 seconds to cum on the vibe — make it and that's your cum; miss and edge twice.
+[cum] The Impulsive: Edge just over the line, hands off, and let it ruin — then keep playing.
+
+[multicum] The Encore: Cum now, then cum again within {d30} minutes. Miss the second one and you're denied for {d3} days.
+[multicum] The Double Tap: Cum with the other player controlling your vibe, keep it running for {d3} minutes of post-cum vibe, then cum again — by hand or on the vibe.
+[multicum] The Hat Trick: Cum {d3} times before midnight, reporting each one to the other player. Fall short and owe {d6} edges for each one you missed.
+[multicum] The Relay: You cum, then the other player cums, then you cum again — each of you controls the other's vibe while they finish.
+[multicum] The Debt: Owe the other player {d3} cums, called in any time within {d7} days, with them controlling your vibe for each one.
+
+[cumeat] The Cleaner: Ruin into your hand and lick it clean on camera.
+[cumeat] The Plate: Cum onto a plate on camera, then lick it clean.
+[cumeat] The Toast: Ruin into a drink, then finish it on camera while thanking the other player.
+[cumeat] The Famished: Ruin onto your next meal, then eat every bite on camera.
+
+[denial] Denied for {d3} days.
+[denial] Your next cum is ruined, at a moment the other player picks.
+[denial] The Prisoner: For the rest of this game, any card that lets you cum is ruined instead.
+[denial] The Abstinent: The next card that lets you cum, do everything except the cum.
+
+[multiday] The Long Roll: You're denied for {d7} days. Up to 3 times a day, roll a number from 1 to 7 — on a 1, you may cum with the other player controlling your vibe; on a 7, you control both vibes until you've both cum; on a 2–6, you owe that many edges. Every edge you owe must be done before any cum. The card only ends when the days run out — edges still owed then are wiped.
+[multiday] The Stopwatch: You stroke nonstop while controlling the other player's vibe, until they cum. For every 30 seconds they last, they're denied 1 day, up to 7. If you cum first, you lose and they're safe.
+[multiday] The Cold War: You're both denied for {d5} days. Whenever either of you wants to cum, the one who asked chooses: play a game together — the winner cums and decides if the loser may cum or stays denied until the next game — or both connect your toys, each controlling the other's vibe hands free — the first to cum wins and decides the same.
+[multiday] The Standoff Week: You're both denied for {d5} days, and each of you must edge once a day, reported to the other player. When the days are up, play a second game together — the loser takes the agreed losing forfeit.
+[multiday] The Owner: For 7 days, the other player owns your cock. Whenever you're online together, they can tell you to strip, stroke or put in a toy — but only while they're naked too. You can't cum on your own without asking permission first; they set the terms each time.
+[multiday] The Winner's Hand Race: After this game, the other player cums by hand, no deliberate stopping, controlling your vibe until you cum too.
+[multiday] The Loser's Hand Race: After this game, you cum by hand, no deliberate stopping, controlling the other player's vibe — if they cum hands free first, your cum is ruined.

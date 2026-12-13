@@ -331,6 +331,7 @@ wss.on('connection', (ws) => {
       const wiWinCondition = validWiWin.includes(msg.wiWinCondition) ? msg.wiWinCondition : 'normal';
       const wiSpellLimit = Number.isInteger(msg.wiSpellLimit) && msg.wiSpellLimit >= 1 && msg.wiSpellLimit <= 20 ? msg.wiSpellLimit : 5;
       const diceVibeRule = ['lowest', 'all_but_winner'].includes(msg.diceVibeRule) ? msg.diceVibeRule : 'lowest';
+      const diceKiwini = !!msg.diceKiwini;
       const lcTimer = !!msg.lcTimer;
       const lcMinutes = [5, 10, 15, 20, 30].includes(msg.lcMinutes) ? msg.lcMinutes : 10;
       const lcDeckSize = Number.isInteger(msg.lcDeckSize) && msg.lcDeckSize >= 1 && msg.lcDeckSize <= 6 ? msg.lcDeckSize : 2;
@@ -402,7 +403,7 @@ wss.on('connection', (ws) => {
       }
       s.edgeMode = edgeMode;
       const guest2Name = s.guest2?.name ?? (cqBotEnabled ? 'Computer' : null);
-      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, hiloLoadedPots, hiloLastOrders, hiloForfeitLines, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, bsTurns, bsMines, bsRoulette, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, snlVipersList, snlTier3Pct, btdMasterList, btdTier3Pct, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
+      broadcast(s, { type: 'begin', seed: s.seed, startAt: null, gameType, rounds, mode, mmVariant, mmContinueUntilSolved, forfeitDuration, edgeMode, edgeLives, hiloMode, hiloCycles, hiloDeckSize, hiloVibeRamp, hiloLives, hiloVibeTarget, hiloLoadedPots, hiloLastOrders, hiloForfeitLines, playerCount, guest2Name, stlDifficulty, stlForfeitCards, soDifficulty, btdForfeits, btdMode, btdGameMode, wiWinCondition, wiSpellLimit, diceVibeRule, diceKiwini, lcTimer, lcMinutes, lcDeckSize, lcReward, bsGridSize, bsVibeMultiplier, bsTurns, bsMines, bsRoulette, unoSpecialPacks, wcPlanner, snlMode, snlBoardSize, snlDensity, snlStakeMix, snlVibeScale, snlWinCondition, snlFinalRule, snlPowerups, snlCoopBetray, snlForfeitCards, snlForfeitLines, snlAmbient, snlTapOut, snlAiList, snlVipersList, snlTier3Pct, btdMasterList, btdTier3Pct, memMode, memForfeitLines, memVibeDurations, memGridSize, cqPublicMap: s.cqPublicMap ?? null, cqOwnership: s.cqOwnership ?? null, cqDicePool: s.cqDicePool ?? null, cqRoundCap: s.cqRoundCap ?? CQ_DEFAULT_ROUND_CAP, cqBaseDice: s.cqBaseDice ?? CQ_DEFAULT_BASE_DICE, cqPlayerRoles: s.cqPlayerRoles ?? null, cqBotRoles: s.cqBotRoles ?? [], cqReckoningForfeitText, cqGameForfeitText });
       return;
     }
 
@@ -489,6 +490,7 @@ wss.on('connection', (ws) => {
         wiWinCondition: ['normal', 'endurance', 'timed'].includes(msg.wiWinCondition) ? msg.wiWinCondition : 'normal',
         wiSpellLimit: Number.isInteger(msg.wiSpellLimit) && msg.wiSpellLimit >= 1 && msg.wiSpellLimit <= 20 ? msg.wiSpellLimit : 5,
         diceVibeRule: ['lowest', 'all_but_winner'].includes(msg.diceVibeRule) ? msg.diceVibeRule : 'lowest',
+        diceKiwini: !!msg.diceKiwini,
         lcTimer: !!msg.lcTimer,
         lcMinutes: [5, 10, 15, 20, 30].includes(msg.lcMinutes) ? msg.lcMinutes : 10,
         lcDeckSize: Number.isInteger(msg.lcDeckSize) && msg.lcDeckSize >= 1 && msg.lcDeckSize <= 6 ? msg.lcDeckSize : 2,
@@ -829,10 +831,34 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'dice_intensity' && Number.isFinite(msg.level)) {
-      broadcast(s, { type: 'dice_intensity', level: Math.max(0, Math.min(1, msg.level)) }, ws);
+      broadcast(s, { type: 'dice_intensity', level: Math.max(0, Math.min(1, msg.level)), long: !!msg.long }, ws);
       return;
     }
 
+    if (msg.type === 'dice_finish') {
+      broadcast(s, { type: 'dice_finish' }, ws);
+      return;
+    }
+    // Dice test mode (Ctrl+Alt+T): relays on/off and the next round's plan to the other screen.
+    if (msg.type === 'dice_test') {
+      const okRole = r => ['host', 'guest', 'guest2', 'tie'].includes(r);
+      const p = msg.plan && typeof msg.plan === 'object' ? msg.plan : null;
+      const plan = p ? {
+        loser: okRole(p.loser) ? p.loser : null,
+        tieValue: Number.isInteger(p.tieValue) && p.tieValue >= 1 && p.tieValue <= 6 ? p.tieValue : 3,
+        picks: Object.fromEntries(['host', 'guest', 'guest2'].filter(r => p.picks && p.picks[r]).map(r => [r, {
+          category: typeof p.picks[r].category === 'string' ? p.picks[r].category.slice(0, 20) : null,
+          card: Number.isInteger(p.picks[r].card) && p.picks[r].card >= 0 ? p.picks[r].card : null,
+        }])),
+      } : null;
+      broadcast(s, { type: 'dice_test', on: !!msg.on, plan }, ws);
+      return;
+    }
+    if (msg.type === 'dice_claim' && Number.isInteger(msg.id) && msg.id >= 0) {
+      const left = Number.isFinite(msg.left) ? Math.max(0, Math.min(7200, Math.round(msg.left))) : 0;
+      broadcast(s, msg.pause ? { type: 'dice_claim', id: msg.id, pause: true, left } : { type: 'dice_claim', id: msg.id }, ws);
+      return;
+    }
     if (msg.type === 'dice_next') {
       broadcast(s, { type: 'dice_next', role }, ws);
       return;

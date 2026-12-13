@@ -42,6 +42,8 @@ export const state = {
   wiWinCondition: 'normal',
   wiSpellLimit: 5,
   diceVibeRule: 'lowest',
+  diceKiwini: false,
+  diceScript: null,   // scripted Kiwini test game (diceTest.js) — never set in a real session
   lcTimer: false,
   lcMinutes: 10,
   lcDeckSize: 2,
@@ -128,6 +130,8 @@ export function reset() {
   state.wiWinCondition = 'normal';
   state.wiSpellLimit = 5;
   state.diceVibeRule = 'lowest';
+  state.diceKiwini = false;
+  state.diceScript = null;
   state.lcTimer = false;
   state.lcMinutes = 10;
   state.lcDeckSize = 2;

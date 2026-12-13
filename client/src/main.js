@@ -15,6 +15,7 @@ import { renderMastermindH2H } from './screens/mastermindH2H.js';
 import { renderEndurance } from './screens/endurance.js';
 import { renderTugOfWar } from './screens/tugofwar.js';
 import { renderDice } from './screens/dice.js';
+import { renderDiceTest } from './screens/diceTest.js';
 import { renderHilo } from './screens/hilo.js';
 import { renderHiloClassic } from './screens/hiloClassic.js';
 import { renderHilo1P } from './screens/hilo1p.js';
@@ -103,6 +104,11 @@ function route() {
 
   if (hash === '#/dice') {
     renderDice(app);
+    return;
+  }
+
+  if (hash === '#/dice-test') {
+    renderDiceTest(app);
     return;
   }
 
@@ -203,6 +209,17 @@ function route() {
 // own hashchange cleanup ran — and that cleanup's haptics.stopAll() then killed whatever
 // the new screen had just started (the results screen's win/lose pattern, a forfeit vibe).
 window.addEventListener('hashchange', () => setTimeout(route, 0));
+
+// Ctrl+Alt+T on the home screen opens the scripted Kiwini test game (solo, against a simulated
+// opponent — see screens/diceTest.js). It's only reachable from the home screen so it can never
+// touch a real session.
+window.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey && e.altKey && e.key.toLowerCase() === 't')) return;
+  const hash = location.hash || '#/';
+  if (hash !== '#/') return;
+  e.preventDefault();
+  navigate('#/dice-test');
+});
 initHardStop();
 
 socket.addEventListener('opp_final', (ev) => {
@@ -274,6 +291,7 @@ socket.addEventListener('begin', (ev) => {
   state.wiWinCondition = ev.detail.wiWinCondition || 'normal';
   state.wiSpellLimit = ev.detail.wiSpellLimit || 5;
   state.diceVibeRule = ev.detail.diceVibeRule || 'lowest';
+  state.diceKiwini = !!ev.detail.diceKiwini;
   state.lcTimer = !!ev.detail.lcTimer;
   state.lcMinutes = ev.detail.lcMinutes || 10;
   state.lcDeckSize = ev.detail.lcDeckSize ?? 2;

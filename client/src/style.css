@@ -3509,3 +3509,70 @@ button.ghost {
 [data-tip] { cursor: help; }
 button[data-tip], .wc-hand [data-tip] { cursor: pointer; }
 button[data-tip]:disabled { cursor: not-allowed; }
+
+/* Dice — Kiwini (strip + forfeit) mode */
+.dice-kiwini-cards { display: flex; flex-direction: column; gap: 10px; }
+.dice-kiwini-cards:empty { display: none; }
+.dice-kiwini-card {
+  background: #0f1626;
+  border: 1px solid #2a3556;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.dice-kiwini-strip { border-color: rgba(92,255,212,0.35); }
+.dice-kiwini-cat {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.dice-kiwini-text { font-size: 15px; line-height: 1.5; color: var(--ink); }
+.dice-longvibe {
+  width: 100%;
+  max-width: 420px;
+  background: rgba(92,255,212,0.06);
+  border: 1px solid rgba(92,255,212,0.3);
+  border-radius: 12px;
+  padding: 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dice-longvibe-label { font-size: 13px; font-weight: 600; color: var(--accent); text-align: center; }
+.dice-claims {
+  width: 100%;
+  max-width: 420px;
+  border: 1px dashed #2a3556;
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dice-claims-title { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.dice-claim { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.dice-claim-btn { padding: 6px 14px; font-size: 13px; }
+.dice-claim-wait { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.dice-script-banner {
+  width: 100%;
+  max-width: 420px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: #ffd166;
+  background: rgba(255,209,102,0.08);
+  border: 1px solid rgba(255,209,102,0.35);
+  border-radius: 10px;
+  padding: 8px 12px;
+  text-align: center;
+}
+.dice-test-chip {
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  color: #ffd166;
+  border: 1px solid rgba(255,209,102,0.45);
+}
+.dice-finished { width: 100%; max-width: 420px; text-align: center; padding: 14px; border: 1px solid #2a3556; border-radius: 14px; }
+.dice-finished-title { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
+.dice-finished-sub { font-size: 13px; color: var(--muted); }
