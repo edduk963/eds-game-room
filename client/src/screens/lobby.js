@@ -31,6 +31,7 @@ export function renderLobby(root) {
   let selectedHiloLoadedPots = false;
   let selectedHiloLastOrders = true;
   let selectedHiloBluff = false;
+  let selectedHiloDecks = 2;   // 2-player Hi-Lo: 1–6 decks, or 0 = random 2–8
   let selectedHiloForfeitLines = [];
   let selectedHiloVibeTarget = 'both';
   let selectedStlDifficulty = 'normal';
@@ -286,12 +287,19 @@ export function renderLobby(root) {
         <div class="mm-rounds-row">
           <span>Lives:</span>
           <div class="mm-rounds-btns" id="hilo-lives-btns">
-            <button class="mm-rounds-btn ghost" data-hilo-lives="3" title="About 6 minutes">3</button>
-            <button class="mm-rounds-btn mm-rounds-selected" data-hilo-lives="5" title="About 10 minutes">5</button>
-            <button class="mm-rounds-btn ghost" data-hilo-lives="7" title="About 13 minutes">7</button>
+            <button class="mm-rounds-btn ghost" data-hilo-lives="3" title="You lose a life each time you escape a vibe">3</button>
+            <button class="mm-rounds-btn mm-rounds-selected" data-hilo-lives="5" title="You lose a life each time you escape a vibe">5</button>
+            <button class="mm-rounds-btn ghost" data-hilo-lives="7" title="You lose a life each time you escape a vibe">7</button>
           </div>
         </div>
         <div id="hilo-v2-rows">
+        <div class="mm-rounds-row" style="margin-top:4px;">
+          <span title="The game ends when the cards run out. One deck is 52 cards.">Decks:</span>
+          <div class="mm-rounds-btns" id="hilo-decks-btns">
+            ${[1, 2, 3, 4, 5, 6].map(n => `<button class="mm-rounds-btn ${n === 2 ? 'mm-rounds-selected' : 'ghost'}" data-hilo-decks="${n}">${n}</button>`).join('')}
+            <button class="mm-rounds-btn ghost" data-hilo-decks="0" title="2 to 8 decks, picked when the game starts">Random</button>
+          </div>
+        </div>
         <div class="mm-rounds-row" style="margin-top:4px;">
           <span title="At Heat 3+, every 3rd correct guess slips a face-down forfeit into the pot. Banking hands them to the dealer; a miss past the line hands them to the guesser. Adds 2–3 forfeits a game — try 4 lives.">Loaded Pots:</span>
           <div class="mm-rounds-btns" id="hilo-loaded-btns">
@@ -300,7 +308,7 @@ export function renderLobby(root) {
           </div>
         </div>
         <div class="mm-rounds-row" style="margin-top:4px;">
-          <span title="At 9 minutes Heat jumps to max and the danger line drops to 0, so the next miss costs a life. Keeps games near 10 minutes.">Last Orders (9 min):</span>
+          <span title="At 9 minutes Heat jumps to max, every vibe runs at 100% and you can bank after any correct guess. Every miss gets you a forfeit.">Last Orders (9 min):</span>
           <div class="mm-rounds-btns" id="hilo-lastorders-btns">
             <button class="mm-rounds-btn mm-rounds-selected" data-hilo-lastorders="on">On</button>
             <button class="mm-rounds-btn ghost" data-hilo-lastorders="off">Off</button>
@@ -1237,6 +1245,11 @@ export function renderLobby(root) {
         b.classList.toggle('mm-rounds-selected', sel);
         b.classList.toggle('ghost', !sel);
       });
+      root.querySelectorAll('[data-hilo-decks]').forEach(b => {
+        const sel = parseInt(b.dataset.hiloDecks, 10) === selectedHiloDecks;
+        b.classList.toggle('mm-rounds-selected', sel);
+        b.classList.toggle('ghost', !sel);
+      });
       root.querySelectorAll('[data-hilo-bluff]').forEach(b => {
         const sel = (b.dataset.hiloBluff === 'on') === selectedHiloBluff;
         b.classList.toggle('mm-rounds-selected', sel);
@@ -1513,6 +1526,7 @@ export function renderLobby(root) {
     hiloLoadedPots: selectedHiloLoadedPots,
     hiloLastOrders: selectedHiloLastOrders,
     hiloBluff: selectedHiloBluff,
+    hiloDecks: selectedHiloDecks,
     hiloForfeitLines: selectedHiloForfeitLines,
     stlDifficulty: selectedStlDifficulty,
     stlForfeitCards: selectedStlForfeitCards,
@@ -1627,6 +1641,7 @@ export function renderLobby(root) {
     if (ev.detail.hiloLoadedPots !== undefined) selectedHiloLoadedPots = !!ev.detail.hiloLoadedPots;
     if (ev.detail.hiloLastOrders !== undefined) selectedHiloLastOrders = !!ev.detail.hiloLastOrders;
     if (ev.detail.hiloBluff !== undefined)      selectedHiloBluff = !!ev.detail.hiloBluff;
+    if (ev.detail.hiloDecks !== undefined)      selectedHiloDecks = ev.detail.hiloDecks;
     if (ev.detail.hiloForfeitLines)            selectedHiloForfeitLines = ev.detail.hiloForfeitLines;
     if (ev.detail.stlDifficulty)               selectedStlDifficulty = ev.detail.stlDifficulty;
     if (ev.detail.stlForfeitCards)             selectedStlForfeitCards = ev.detail.stlForfeitCards;
@@ -1746,6 +1761,7 @@ export function renderLobby(root) {
         selectedHiloLoadedPots = false;
         selectedHiloLastOrders = true;
         selectedHiloBluff = false;
+        selectedHiloDecks = 2;
         break;
       case 'beatdealer':
         selectedBtdGameMode = 'dealer';
@@ -2317,6 +2333,15 @@ export function renderLobby(root) {
     const btn = e.target.closest('[data-hilo-lastorders]');
     if (!btn) return;
     selectedHiloLastOrders = btn.dataset.hiloLastorders === 'on';
+    paintOptions();
+    sendConfig();
+  });
+
+  root.querySelector('#hilo-decks-btns').addEventListener('click', (e) => {
+    if (state.role !== 'host') return;
+    const btn = e.target.closest('[data-hilo-decks]');
+    if (!btn) return;
+    selectedHiloDecks = parseInt(btn.dataset.hiloDecks, 10);
     paintOptions();
     sendConfig();
   });

@@ -20,7 +20,6 @@ export const HL = {
   LAST_ORDERS_HEAT: 8,    // …and Last Orders pushes it past that
   VIBE_CAP: 120,          // no single vibe runs longer than this many seconds
   MIN_STREAK: 2,          // + 1 per 3 Heat levels
-  KNOCKOUT: 50,           // banked pot of this many seconds also costs the dealer a life
   DANGER: 15,             // × Heat multiplier
   CAUGHT_SECS: 25,
   CAUGHT_LEVEL: 1.0,
@@ -40,9 +39,10 @@ const opposite = (dir) => (dir === 'higher' ? 'lower' : 'higher');
 const now = () => Date.now();
 const round1 = (n) => Math.round(n * 10) / 10;
 
-function newDeck(rng) {
+// `decks` standard 52-card decks shuffled together. The game ends when they run out.
+function newDeck(rng, decks = 1) {
   const d = [];
-  for (const suit of SUITS) for (let v = 1; v <= 13; v++) d.push({ value: v, suit, name: NAMES[v] });
+  for (let k = 0; k < decks; k++) for (const suit of SUITS) for (let v = 1; v <= 13; v++) d.push({ value: v, suit, name: NAMES[v] });
   for (let i = d.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     [d[i], d[j]] = [d[j], d[i]];
@@ -174,7 +174,9 @@ function rollDice(text, rng) {
 // ── Setup ────────────────────────────────────────────────────────────────────
 
 export function createHiloGame({ roles, names = {}, lives = 5, loadedPots = false, lastOrders = true,
-  bluff = false, forfeitLines = [], rng = Math.random, hooks = {} }) {
+  bluff = false, decks = 0, forfeitLines = [], rng = Math.random, hooks = {} }) {
+  // Deck size 1–6, or 0 for a random 2–8 decks.
+  const deckCount = Number.isInteger(decks) && decks >= 1 && decks <= 6 ? decks : 2 + Math.floor(rng() * 7);
   // Without bluffing there are no claims, so forfeits about claims (truth / must Call) are left out.
   const pool = [...STARTER_FORFEITS, ...forfeitLines].map(parseForfeitLine).filter(Boolean)
     .filter(c => bluff || !['truthClaim', 'mustCall'].includes(effectOf(c.text)));
@@ -183,12 +185,13 @@ export function createHiloGame({ roles, names = {}, lives = 5, loadedPots = fals
     names: { ...names },
     rng,
     hooks,
-    opts: { lives, loadedPots, lastOrders, bluff },
+    opts: { lives, loadedPots, lastOrders, bluff, decks: deckCount },
     pool,
-    deck: newDeck(rng),
+    deck: newDeck(rng, deckCount),
     current: null,
     lives: Object.fromEntries(roles.map(r => [r, lives])),
     lost: Object.fromEntries(roles.map(r => [r, 0])),        // lives lost, for "one edge per life lost"
+    vibeTaken: Object.fromEntries(roles.map(r => [r, 0])),   // seconds of vibe each player sat through (deck-out tie-break)
     mirrors: Object.fromEntries(roles.map(r => [r, 0])),
     ddUsedHeat: Object.fromEntries(roles.map(r => [r, -1])), // Heat level each player last doubled at
     guesser: null,
@@ -196,7 +199,7 @@ export function createHiloGame({ roles, names = {}, lives = 5, loadedPots = fals
     heat: 0,
     lastOrdersOn: false,
     startedAt: now(),
-    phase: 'claim',                  // claim | call | decide | pick | settle | over
+    phase: 'claim',                  // claim | call | decide | pick | deckout | settle | over
     claim: null,                     // 'higher' | 'lower'
     truthful: null,
     pot: 0,
@@ -219,7 +222,7 @@ export function createHiloGame({ roles, names = {}, lives = 5, loadedPots = fals
   };
   g.current = drawCard(g);
   g.guesser = roles[Math.floor(rng() * roles.length)];
-  log(g, `${nm(g, g.guesser)} guesses first. First card: ${cardName(g.current)}.`);
+  log(g, `${deckCount} deck${deckCount === 1 ? '' : 's'} (${g.deck.length + 1} cards). ${nm(g, g.guesser)} guesses first. First card: ${cardName(g.current)}.`);
   if (lastOrders) {
     g.lastOrdersTimer = setTimeout(() => { triggerLastOrders(g); changed(g); }, HL.LAST_ORDERS_MS);
   }
@@ -250,9 +253,11 @@ function log(g, text, who = null) {
 function heatMult(g) { return 1 + HL.HEAT_MULT_STEP * g.heat; }
 function tier(g) { return g.heat >= 5 ? 3 : g.heat >= 2 ? 2 : 1; }
 function dangerLine(g) { return g.lastOrdersOn ? 0 : round1(HL.DANGER * heatMult(g)); }
-function knockoutAt(g) { return g.lastOrdersOn ? 0 : HL.KNOCKOUT; }
-function minStreak(g) { return HL.MIN_STREAK + Math.floor(g.heat / 3); }
+// Last Orders: you can bank after any correct guess, and every vibe runs at 100% — the only
+// thing left to play for is how long.
+function minStreak(g) { return g.lastOrdersOn ? 1 : HL.MIN_STREAK + Math.floor(g.heat / 3); }
 function currentIntensity(g) {
+  if (g.lastOrdersOn) return 1;
   return Math.min(1, HL.INTENSITY_BASE + HL.INTENSITY_STREAK * g.streak + HL.INTENSITY_HEAT * g.heat);
 }
 function hasEffect(g, who, effect) { return g.lingering.some(f => f.who === who && f.effect === effect); }
@@ -266,14 +271,9 @@ function odds(g, dir) {
   return hits / left.length;
 }
 
-// The deck is never left empty: the dealer always needs a next card to look at.
+// No reshuffle: once the last card is turned over, no new turn starts and the game ends.
 function drawCard(g) {
-  const c = g.deck.pop();
-  if (!g.deck.length) {
-    g.deck = newDeck(g.rng);
-    log(g, 'The deck runs out — a new deck is shuffled in.');
-  }
-  return c;
+  return g.deck.pop();
 }
 
 function ddAvailable(g) {
@@ -287,10 +287,12 @@ function triggerLastOrders(g) {
   if (g.over || g.lastOrdersOn) return;
   g.lastOrdersOn = true;
   g.heat = HL.LAST_ORDERS_HEAT;
-  log(g, '🔔 Last Orders! Heat jumps to max. From now on every miss costs a life and every bank is a knockout.');
+  g.intensity = currentIntensity(g);
+  log(g, '🔔 Last Orders! Every vibe runs at 100% now, and you can bank after any correct guess. Every miss costs a life and every bank is a knockout.');
 }
 
 function startTurn(g, guesser, first = false) {
+  if (!g.deck.length) { deckOut(g); return; }
   g.guesser = guesser;
   g.turnNo++;
   if (!g.lastOrdersOn) g.heat = Math.min(HL.MAX_HEAT, Math.floor((g.turnNo - 1) / 2));
@@ -304,6 +306,29 @@ function startTurn(g, guesser, first = false) {
   g.phase = 'claim';
   if (!first) log(g, `${nm(g, guesser)}'s turn to guess. ${nm(g, dealer(g))} deals. Heat ${g.heat}.`);
 }
+
+// The deck has run out: no more turns. Any vibes still running play out (and can still be
+// escaped), and forfeits still showing get done; then the player with more lives wins — on
+// equal lives, whoever sat through less vibe time.
+function deckOut(g) {
+  if (g.over) return;
+  if (g.phase !== 'deckout') {
+    g.phase = 'deckout';
+    g.pot = 0;
+    g.potCards = [];
+    log(g, '🂠 The deck has run out — no more cards. Last vibes play out, then the game ends.');
+  }
+  if (g.vibes.length || g.instants.length) return;
+  const [a, b] = g.roles;
+  let winner;
+  if (g.lives[a] !== g.lives[b]) winner = g.lives[a] > g.lives[b] ? a : b;
+  else if (round1(g.vibeTaken[a]) !== round1(g.vibeTaken[b])) winner = g.vibeTaken[a] < g.vibeTaken[b] ? a : b;
+  else winner = g.roles[Math.floor(g.rng() * 2)];
+  const why = g.lives[a] !== g.lives[b] ? 'more lives left'
+    : `equal lives, and ${fmtSecs(g.vibeTaken[winner])} of vibe taken against ${fmtSecs(g.vibeTaken[other(g, winner)])}`;
+  finish(g, winner, `the deck ran out — ${why}`);
+}
+function fmtSecs(n) { return `${Math.round(n)}s`; }
 
 function loseLife(g, who, why) {
   g.lives[who] = Math.max(0, g.lives[who] - 1);
@@ -432,7 +457,12 @@ function endVibe(g, v) {
   if (v.mirror && Object.values(v.targets).every(t => t.state === 'on')) {
     log(g, '🪞 Nobody broke — both of you held on through the Mirror.');
   }
-  for (const t of Object.values(v.targets)) if (t.state === 'on') t.state = 'done';
+  for (const [r, t] of Object.entries(v.targets)) {
+    if (t.state !== 'on') continue;
+    t.state = 'done';
+    g.vibeTaken[r] += v.secs;
+  }
+  if (g.phase === 'deckout') deckOut(g);
 }
 
 function activeVibe(g, id) {
@@ -559,14 +589,12 @@ function miss(g) {
     log(g, `↩ The pot backfires: ${nm(g, who)} takes ${secs}s${g.doubled ? ' (doubled — all of it)' : ''}.`, who);
   }
   if (!past) {
-    log(g, `Below the danger line (${line}s) — no life lost.`);
+    log(g, `Below the danger line (${line}s) — no forfeit.`);
     startTurn(g, d);
     return;
   }
   const cards = g.potCards;
   g.potCards = [];
-  loseLife(g, who, g.lastOrdersOn ? 'missed during Last Orders' : 'missed past the danger line');
-  if (g.over) return;
   for (const c of cards) giveForfeit(g, who, c, 'Loaded pot');
   startPick(g, d, who, ['l'], 'card', `${nm(g, who)} missed past the line`, { turn: d });
 }
@@ -574,7 +602,7 @@ function miss(g) {
 function doBank(g, who) {
   if (g.phase !== 'decide') return 'Not the time to bank.';
   if (who !== g.guesser) return "It's not your turn.";
-  if (g.streak < minStreak(g)) return `You need ${minStreak(g)} correct guesses before you can bank.`;
+  if (g.deck.length && g.streak < minStreak(g)) return `You need ${minStreak(g)} correct guesses before you can bank.`;
   const d = dealer(g);
   let secs = g.pot;
   if (hasEffect(g, d, 'potsDouble')) secs = round1(secs * 2);
@@ -586,13 +614,6 @@ function doBank(g, who) {
   const cards = g.potCards;
   g.potCards = [];
   for (const c of cards) giveForfeit(g, d, c, 'Loaded pot');
-  if (secs >= knockoutAt(g)) {
-    log(g, g.lastOrdersOn ? `🥊 Last Orders knockout! Every bank costs a life now.` : `🥊 Knockout! A ${secs}s pot.`);
-    loseLife(g, d, 'knockout');
-    if (g.over) return null;
-    startPick(g, who, d, ['t'], 'card', 'Knockout', { turn: d });
-    return null;
-  }
   startTurn(g, d);
   return null;
 }
@@ -600,6 +621,7 @@ function doBank(g, who) {
 function doPush(g, who) {
   if (g.phase !== 'decide') return 'Not the time to push.';
   if (who !== g.guesser) return "It's not your turn.";
+  if (!g.deck.length) return 'That was the last card — bank the pot.';
   if (g.pot > dangerLine(g)) remind(g, 'pushPast', { who });
   log(g, `➡ ${nm(g, who)} pushes on with ${g.pot}s in the pot.`);
   g.phase = 'claim';
@@ -625,6 +647,7 @@ function doEscape(g, who, vibeId) {
   if (hasEffect(g, who, 'noEscape')) return "Your forfeit says you can't escape until the next Snap.";
   const t = v.targets[who];
   t.state = 'escaped';
+  g.vibeTaken[who] += Math.max(0, (now() - v.startAt) / 1000);
   log(g, `🏃 ${nm(g, who)} escapes!`, who);
   if (g.lives[who] <= 1) {
     loseLife(g, who, 'escaped on their last life');
@@ -636,7 +659,7 @@ function doEscape(g, who, vibeId) {
     // Mirror duel: first to break stops it for both and pays the other's price too.
     for (const [r, ot] of Object.entries(v.targets)) {
       if (r === who) continue;
-      if (ot.state === 'on') ot.state = 'done';
+      if (ot.state === 'on') { ot.state = 'done'; g.vibeTaken[r] += Math.max(0, (now() - v.startAt) / 1000); }
       for (const c of ot.price) giveForfeit(g, who, c, `${nm(g, r)}'s escape price (Mirror)`);
     }
     log(g, `🪞 ${nm(g, who)} broke first — the Mirror duel is over.`);
@@ -644,6 +667,7 @@ function doEscape(g, who, vibeId) {
     return null;
   }
   if (Object.values(v.targets).every(x => x.state !== 'on')) endVibe(g, v);
+  if (g.phase === 'deckout') deckOut(g);
   return null;
 }
 
@@ -668,6 +692,7 @@ function doInstantDone(g, who, id) {
   if (f.who !== who) return "That isn't your forfeit.";
   g.instants = g.instants.filter(x => x !== f);
   log(g, `✓ ${nm(g, who)} did it: ${f.text}`, who);
+  if (g.phase === 'deckout') deckOut(g);
   return null;
 }
 
@@ -780,7 +805,8 @@ export function hiloView(g, who) {
     lastOrders: g.lastOrdersOn,
     lastOrdersInMs: g.opts.lastOrders && !g.lastOrdersOn ? Math.max(0, g.startedAt + HL.LAST_ORDERS_MS - t) : null,
     dangerLine: dangerLine(g),
-    knockout: knockoutAt(g),
+    decks: g.opts.decks,
+    vibeTaken: Object.fromEntries(g.roles.map(r => [r, Math.round(g.vibeTaken[r])])),
     minStreak: minStreak(g),
     current: pubCard(g.current),
     // Liar's Dealer: only the dealer sees the next card, and only while it's being claimed/called.

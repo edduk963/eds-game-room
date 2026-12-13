@@ -8,7 +8,7 @@ import { showEdgeReadyOverlay } from '../game/edgeAssignment.js';
 import { initVibeBattery } from '../vibeBattery.js';
 import { initVibeModeBar } from '../vibeModeBar.js';
 import { TEST_SCRIPT } from '../game/kiwiniTestScript.js';
-import { createKiwiniDealer, CLOTHES_START, END_GAME_AFTER, isEd } from '../game/kiwiniGame.js';
+import { createKiwiniDealer, CLOTHES_START, END_GAME_AFTER, isEd, KIWINI_CARDS, CATEGORY_LABELS } from '../game/kiwiniGame.js';
 
 const DICE_FACES = ['', '⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
 
@@ -46,6 +46,14 @@ export function renderDice(root) {
   let testDriver = false;   // this screen is running the script
   let testPlan = null;      // { loser, tieValue, picks: { role: { category, card } } } — next round only
   let scriptIdx = 0;
+
+  // Rig panel (Ctrl+Alt+Y, Ed's screen — or the host's if nobody is called Ed): pick who loses
+  // and, in Kiwini, which card each player draws if they lose. Uses the same plan as test mode;
+  // the choice sticks round after round until it's changed, and closing the panel ends it.
+  let rigOpen = false;
+  const rig = { loser: null, cards: {} };   // loser: null (random) | role | 'tie'; cards: role → card index
+  let rigCardFor = null;                    // whose card the list below is picking
+  const rigOpenCats = new Set();            // categories expanded in the list
 
   // Kiwini: banked long vibes are owed for after the game. Finish game ends play on both
   // screens and opens the bank to claim.
@@ -99,6 +107,7 @@ export function renderDice(root) {
       </div>
 
       ${state.diceScript && state.diceKiwini ? '<div id="dice-script-banner" class="dice-script-banner"></div>' : ''}
+      <div id="dice-rig" class="dice-rig" style="display:none"></div>
       <div class="dice-arena${playerCount === 3 ? ' dice-arena-3' : ''}">${arenaHtml}</div>
 
       <div id="dice-roll-area">
@@ -187,7 +196,6 @@ export function renderDice(root) {
     root.querySelector('#dice-intensity-slider').disabled = false;
     setVibeUiVisible(true);
     renderScriptBanner();
-    if (testDriver) sendScriptPlan();
   }
 
   // Under each player's die: clothes left, then how close they are to end-game forfeits.
@@ -244,6 +252,97 @@ export function renderDice(root) {
     if (step.card !== null && loser !== 'tie') picks[loser] = { category: null, card: step.card };
     testPlan = { loser, tieValue: 1 + Math.floor(Math.random() * 6), picks, scriptIdx };
     send({ type: MSG.DICE_TEST, on: true, plan: testPlan });
+  }
+
+  // A round has been decided: the plan it used is spent. Whoever is steering sends the next
+  // round's plan now rather than at Next Round — the other screen gets it straight after the
+  // roll that ended this round, so it can't roll the next one before the plan arrives.
+  function afterRoundTest() {
+    if (!testPlan && !rigOpen && !testDriver) return;
+    if (testPlan && testDriver && Number.isInteger(testPlan.scriptIdx)) scriptIdx = testPlan.scriptIdx + 1;
+    testPlan = null;
+    if (rigOpen) { sendRigPlan(); renderRigPanel(); }
+    else if (testDriver) sendScriptPlan();
+  }
+
+  // --- Rig panel ---
+  const rigOwner = roles.find(r => isEd(nameFor(r))) || 'host';
+  function rigPlan() {
+    const picks = {};
+    if (kiwini) for (const r of roles) if (Number.isInteger(rig.cards[r])) picks[r] = { category: null, card: rig.cards[r] };
+    return { loser: rig.loser, tieValue: 1 + Math.floor(Math.random() * 6), picks };
+  }
+  function sendRigPlan() {
+    testPlan = rigPlan();
+    send({ type: MSG.DICE_TEST, on: true, plan: testPlan });
+  }
+  // Mid-round (someone has rolled), a change waits for the round to end — a plan that only the
+  // second roller follows could rig the wrong result.
+  function midRound() { return !roundResolved && roles.some(r => rolls[r] !== null); }
+  function rigChanged() {
+    if (!midRound()) sendRigPlan();
+    renderRigPanel();
+  }
+  function shortCard(i) {
+    const t = KIWINI_CARDS[i]?.text || '';
+    return t.length > 60 ? t.slice(0, 57) + '…' : t;
+  }
+  // Every card, listed under its category; the categories open and close.
+  function rigCardList(sel) {
+    const byCat = {};
+    for (const c of KIWINI_CARDS) (byCat[c.category] ||= []).push(c);
+    return Object.entries(byCat).map(([cat, cards]) => {
+      const open = rigOpenCats.has(cat) || cards.some(c => c.i === sel);
+      return `<details class="dice-rig-cat" data-rig-cat="${cat}" ${open ? 'open' : ''}>
+        <summary>${escapeHtml(CATEGORY_LABELS[cat] || cat)} <span class="dice-rig-dim">(${cards.length})</span></summary>
+        ${cards.map(c => `<button class="dice-rig-card ${c.i === sel ? 'dice-rig-sel' : ''}" data-rig-card="${c.i}">${escapeHtml(c.text)}</button>`).join('')}
+      </details>`;
+    }).join('');
+  }
+  function renderRigPanel() {
+    const el = root.querySelector('#dice-rig');
+    if (!el) return;
+    el.style.display = rigOpen ? '' : 'none';
+    if (!rigOpen) return;
+    const scroll = el.scrollTop;
+    if (!roles.includes(rigCardFor)) rigCardFor = roles.includes(rig.loser) ? rig.loser : roles[0];
+    const loserBtn = (val, label) => `<button class="dice-rig-btn ${rig.loser === val ? 'dice-rig-sel' : ''}" data-rig-loser="${val === null ? '' : val}">${escapeHtml(label)}</button>`;
+    let cardsHtml = '';
+    if (kiwini) {
+      const picked = roles.map(r => {
+        const status = clothes[r] > 0 ? `${clothes[r]} item${clothes[r] !== 1 ? 's' : ''} left — a loss strips, no card` : 'naked — a loss draws a card';
+        const card = Number.isInteger(rig.cards[r])
+          ? `${escapeHtml(shortCard(rig.cards[r]))} <button class="dice-rig-x" data-rig-clear="${r}" title="Back to a random card">✕</button>`
+          : '<span class="dice-rig-dim">random card</span>';
+        return `<div class="dice-rig-pick"><b>${escapeHtml(nameFor(r))}</b> <span class="dice-rig-dim">(${status})</span><br>${card}</div>`;
+      }).join('');
+      cardsHtml = `
+        <div class="dice-rig-row"><div class="dice-rig-label">If they lose, they draw</div>${picked}</div>
+        <div class="dice-rig-row"><div class="dice-rig-label">Pick a card for</div>
+          <div class="dice-rig-btns">${roles.map(r => `<button class="dice-rig-btn ${r === rigCardFor ? 'dice-rig-sel' : ''}" data-rig-for="${r}">${escapeHtml(nameFor(r))}</button>`).join('')}</div></div>
+        <div class="dice-rig-list">${rigCardList(rig.cards[rigCardFor])}</div>`;
+    }
+    el.innerHTML = `
+      <div class="dice-rig-head"><b>🎯 Rig rounds</b><button class="ghost dice-rig-close" data-rig-close>✕</button></div>
+      <div class="dice-rig-row"><div class="dice-rig-label">Who loses</div>
+        <div class="dice-rig-btns">${loserBtn(null, 'Random')}${roles.map(r => loserBtn(r, nameFor(r))).join('')}${loserBtn('tie', 'Tie')}</div></div>
+      ${cardsHtml}
+      <div class="dice-rig-dim">${midRound() ? 'This round is under way — your choice starts next round.' : 'Applies from the next roll, every round until you change it.'} Close the panel to play normally.</div>`;
+    el.scrollTop = scroll;
+  }
+  function openRig(open) {
+    if (open === rigOpen) return;
+    rigOpen = open;
+    if (open) {
+      setTestOn(true, { driver: false });   // the panel takes over from a running test script
+      if (!midRound()) sendRigPlan(); else send({ type: MSG.DICE_TEST, on: true, plan: null });
+    } else {
+      rig.loser = null;
+      rig.cards = {};
+      setTestOn(false);
+      send({ type: MSG.DICE_TEST, on: false, plan: null });
+    }
+    renderRigPanel();
   }
 
   function setTestOn(on, { driver = false } = {}) {
@@ -470,12 +569,10 @@ export function renderDice(root) {
       forfeitArea.style.display = '';
       resolveKiwini(losers);
       if (script && currentStep) { scriptStep++; currentStep = null; }
-      if (testPlan) {
-        if (testDriver && Number.isInteger(testPlan.scriptIdx)) scriptIdx = testPlan.scriptIdx + 1;
-        testPlan = null;
-      }
+      afterRoundTest();
       return;
     }
+    afterRoundTest();
 
     const secsByRole = {};
     losers.forEach(r => { losses[r]++; secsByRole[r] = forfeitSecondsForLoss(losses[r] - 1); });
@@ -634,9 +731,19 @@ export function renderDice(root) {
 
   // --- Test mode ---
   const onTestKey = (e) => {
-    if (!kiwini || script || !(e.ctrlKey && e.altKey && e.key.toLowerCase() === 't')) return;
+    if (script || !e.ctrlKey || !e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'y') {
+      if (myRole !== rigOwner || finished) return;
+      e.preventDefault();
+      openRig(!rigOpen);
+      return;
+    }
+    if (!kiwini || k !== 't') return;
     e.preventDefault();
-    const on = !testOn;
+    // From the rig panel, Ctrl+Alt+T switches straight to the test script.
+    const on = rigOpen || !testOn;
+    if (rigOpen) { rigOpen = false; rig.loser = null; rig.cards = {}; renderRigPanel(); }
     setTestOn(on, { driver: on });
     send({ type: MSG.DICE_TEST, on, plan: null });
     // Turning test mode on starts the planned round order from the top.
@@ -645,9 +752,45 @@ export function renderDice(root) {
   window.addEventListener('keydown', onTestKey);
   const onDiceTest = (ev) => {
     const on = !!ev.detail?.on;
+    // The other screen is steering now (its test script or its rig panel): stop ours.
+    if (on && (testDriver || rigOpen)) {
+      testDriver = false;
+      if (rigOpen) { rigOpen = false; rig.loser = null; rig.cards = {}; renderRigPanel(); }
+    }
     if (on !== testOn) setTestOn(on, { driver: false });
     if (on && ev.detail.plan) testPlan = ev.detail.plan;
   };
+
+  const rigEl = root.querySelector('#dice-rig');
+  rigEl.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    if (b.hasAttribute('data-rig-close')) { openRig(false); return; }
+    if (b.hasAttribute('data-rig-loser')) {
+      const v = b.dataset.rigLoser;
+      rig.loser = v === '' ? null : v;
+      if (roles.includes(rig.loser)) rigCardFor = rig.loser;   // pick the loser's card next
+      rigChanged();
+    } else if (b.dataset.rigFor) {
+      rigCardFor = b.dataset.rigFor;
+      renderRigPanel();
+    } else if (b.dataset.rigCard) {
+      const i = +b.dataset.rigCard;
+      // Clicking the chosen card again puts it back to random.
+      if (rig.cards[rigCardFor] === i) delete rig.cards[rigCardFor];
+      else rig.cards[rigCardFor] = i;
+      rigChanged();
+    } else if (b.dataset.rigClear) {
+      delete rig.cards[b.dataset.rigClear];
+      rigChanged();
+    }
+  });
+  // Remember which categories are open, so a re-render doesn't fold them away.
+  rigEl.addEventListener('toggle', (e) => {
+    const d = e.target.closest?.('[data-rig-cat]');
+    if (!d) return;
+    if (d.open) rigOpenCats.add(d.dataset.rigCat); else rigOpenCats.delete(d.dataset.rigCat);
+  }, true);
 
   // --- Claim a banked 20-minute card ---
   root.querySelector('#dice-claims').addEventListener('click', (e) => {

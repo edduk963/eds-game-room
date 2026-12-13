@@ -242,23 +242,22 @@ export function renderHilo(root) {
     const lo = view.lastOrders
       ? '<span class="hl2-chip hl2-chip-hot">🔔 Last Orders</span>'
       : view.lastOrdersInMs != null
-        ? `<span class="hl2-chip" title="At Last Orders, Heat jumps to max and every miss costs a life">🔔 Last Orders in <b data-ends="${viewAt + view.lastOrdersInMs}" data-fmt="clock"></b></span>`
+        ? `<span class="hl2-chip" title="At Last Orders every vibe runs at 100%, you can bank after any correct guess, and every miss gets you a forfeit">🔔 Last Orders in <b data-ends="${viewAt + view.lastOrdersInMs}" data-fmt="clock"></b></span>`
         : '';
     return `
       <div class="hl2-status">
         <span class="hl2-chip hl2-heat-${Math.min(view.heat, 8)}" title="Heat rises every round: bigger pots, stronger vibes, harder forfeits">🔥 Heat ${view.heat} · ×${view.heatMult} · Tier ${view.tier}</span>
         ${lo}
-        <span class="hl2-chip">🂠 ${view.deckLeft} left</span>
+        <span class="hl2-chip" title="${view.decks} deck${view.decks === 1 ? '' : 's'} — the game ends when they run out">🂠 ${view.deckLeft} left</span>
       </div>`;
   }
 
   function potMeter() {
-    const scale = Math.max(50, view.knockout, view.pot) * 1.05;
+    const scale = Math.max(50, view.pot) * 1.05;
     const w = Math.min(100, (view.pot / scale) * 100);
     const line = Math.min(100, (view.dangerLine / scale) * 100);
-    const ko = Math.min(100, (view.knockout / scale) * 100);
     const past = view.pot > view.dangerLine || view.lastOrders;
-    const bankFrom = view.minStreak;
+    const bankFrom = view.deckLeft === 0 ? 1 : view.minStreak;
     return `
       <div class="hl2-pot">
         <div class="hl2-pot-head">
@@ -269,12 +268,11 @@ export function renderHilo(root) {
         </div>
         <div class="hl2-bar">
           <div class="hl2-fill ${past ? 'hl2-fill-past' : ''}" style="width:${w}%"></div>
-          ${view.dangerLine > 0 ? `<div class="hl2-line" style="left:${line}%" title="Danger line: miss past it and you lose a life"><span>${fmtS(view.dangerLine)}</span></div>` : ''}
-          ${view.knockout > 0 ? `<div class="hl2-ko" style="left:${ko}%" title="Knockout: bank this much and the dealer loses a life too"><span>KO ${view.knockout}s</span></div>` : ''}
+          ${view.dangerLine > 0 ? `<div class="hl2-line" style="left:${line}%" title="Danger line: miss past it and the dealer picks you a forfeit"><span>${fmtS(view.dangerLine)}</span></div>` : ''}
         </div>
         <div class="hl2-dim hl2-small">${past
-          ? (view.lastOrders ? 'Last Orders: any miss costs a life, and any bank is a knockout.' : '⚠ Past the danger line — a miss now costs a life.')
-          : 'Below the danger line — a miss costs no life, but half the pot backfires.'}</div>
+          ? (view.lastOrders ? 'Last Orders: every vibe at 100% — any miss gets you a forfeit.' : '⚠ Past the danger line — a miss now gets you a forfeit.')
+          : 'Below the danger line — a miss gets no forfeit, but half the pot backfires.'}</div>
       </div>`;
   }
 
@@ -382,18 +380,21 @@ export function renderHilo(root) {
     }
     if (view.phase === 'decide') {
       if (iG) {
-        const canBank = view.streak >= view.minStreak;
-        const ko = view.pot >= view.knockout;
+        const lastCard = view.deckLeft === 0;
+        const canBank = lastCard || view.streak >= view.minStreak;
         return `<div class="hl2-actions">
-          <div class="hl2-prompt">Right! Bank the pot on ${nm(d)}, or push your luck?</div>
+          <div class="hl2-prompt">${lastCard ? `Right — and that was the last card! Bank the pot on ${nm(d)}.` : `Right! Bank the pot on ${nm(d)}, or push your luck?`}</div>
           <div class="hl2-btns">
-            <button class="hl2-big hl2-bank" data-act="bank" ${canBank ? '' : 'disabled'}>💰 Bank ${fmtS(view.pot)}${ko ? '<span>🥊 Knockout!</span>' : `<span>at ${pct(view.intensity)}</span>`}</button>
-            <button class="hl2-big hl2-push" data-act="push">➡ Push<span>next card</span></button>
+            <button class="hl2-big hl2-bank" data-act="bank" ${canBank ? '' : 'disabled'}>💰 Bank ${fmtS(view.pot)}<span>at ${pct(view.intensity)}</span></button>
+            ${lastCard ? '' : '<button class="hl2-big hl2-push" data-act="push">➡ Push<span>next card</span></button>'}
           </div>
           ${canBank ? '' : `<div class="hl2-dim hl2-small">You need ${view.minStreak} correct guesses in a row before you can bank.</div>`}
         </div>`;
       }
       return `<div class="hl2-actions"><div class="hl2-wait">${nm(g)} is deciding: bank ${fmtS(view.pot)} on you, or push…</div></div>`;
+    }
+    if (view.phase === 'deckout') {
+      return `<div class="hl2-actions"><div class="hl2-wait">🂠 The deck has run out. The last vibes play out, then the game ends — more lives wins; on equal lives, less vibe time taken wins (you ${view.vibeTaken[me()]}s · ${nm(opp())} ${view.vibeTaken[opp()]}s so far).</div></div>`;
     }
     return '';
   }
@@ -465,12 +466,13 @@ export function renderHilo(root) {
       ${view.bluff ? `<li><b>Dealer</b> sees the next card and claims Higher or Lower — truth or lie. <b>Guesser</b> Trusts it or Calls it.</li>` : `<li><b>Guesser</b> calls Higher or Lower on the next card. The other player is the <b>dealer</b>.</li>`}
       <li>Right: the card's seconds go in the pot (riskier calls pay more). Then <b>Bank</b> it on the dealer or <b>Push</b>.</li>
       ${view.bluff ? '<li>Catch a lie (Call it and be right): the dealer takes 25s at 100%.</li>' : ''}
-      <li>Miss: half the pot backfires on you. Past the <b>danger line</b> you also lose a life and the dealer picks you a forfeit.</li>
-      <li>Bank ${view.knockout}s or more: <b>knockout</b> — the dealer loses a life too.</li>
+      <li>Miss: half the pot backfires on you. Past the <b>danger line</b> the dealer also picks you a forfeit.</li>
+      <li>The only way to lose a life is escaping a vibe.</li>
+      <li>The game ends when the deck runs out (${view.decks} deck${view.decks === 1 ? '' : 's'}): more lives wins; on equal lives, whoever took less vibe time wins.</li>
       <li><b>Space</b> escapes a vibe on you: −1 life and you pay the escape price shown. On your last life, escaping loses.</li>
       <li><b>Mirror</b>: earned by holding on through a 25s+ pot at 50%+. Play it on a pot banked on you — the banker takes it too, and the first to press Space loses a life and pays both prices.</li>
       <li><b>Double Down</b>: the dealer can double the pot after a Push, once per Heat level.</li>
-      <li><b>Snap</b> (a tie): you both take the pot. Last player with lives wins.</li>
+      <li><b>Snap</b> (a tie): you both take the pot. Run out of lives and you lose.</li>
     </ul></details>`;
   }
 

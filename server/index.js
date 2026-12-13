@@ -389,6 +389,7 @@ wss.on('connection', (ws) => {
       const hiloLoadedPots = !!msg.hiloLoadedPots;
       const hiloLastOrders = msg.hiloLastOrders !== false;
       const hiloBluff = !!msg.hiloBluff;
+      const hiloDecks = Number.isInteger(msg.hiloDecks) && msg.hiloDecks >= 0 && msg.hiloDecks <= 6 ? msg.hiloDecks : 2;
       const hiloForfeitLines = cleanLines(msg.hiloForfeitLines);
       if (gameType === 'hilo' && playerCount === 2) {
         const sess = s;
@@ -399,6 +400,7 @@ wss.on('connection', (ws) => {
           loadedPots: hiloLoadedPots,
           lastOrders: hiloLastOrders,
           bluff: hiloBluff,
+          decks: hiloDecks,
           forfeitLines: hiloForfeitLines,
           hooks: { onChange: () => hiloPushAll(sess) },
         });
@@ -476,6 +478,7 @@ wss.on('connection', (ws) => {
         hiloLoadedPots: !!msg.hiloLoadedPots,
         hiloLastOrders: msg.hiloLastOrders !== false,
         hiloBluff: !!msg.hiloBluff,
+        hiloDecks: Number.isInteger(msg.hiloDecks) && msg.hiloDecks >= 0 && msg.hiloDecks <= 6 ? msg.hiloDecks : 2,
         hiloForfeitLines: cleanLines(msg.hiloForfeitLines),
         stlDifficulty: ['easy', 'normal', 'hard'].includes(msg.stlDifficulty) ? msg.stlDifficulty : 'normal',
         stlForfeitCards: Array.isArray(msg.stlForfeitCards) ? msg.stlForfeitCards.filter(c => typeof c === 'string').map(c => c.slice(0, 32)).slice(0, 10) : [],

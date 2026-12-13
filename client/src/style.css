@@ -3573,6 +3573,28 @@ button[data-tip]:disabled { cursor: not-allowed; }
   color: #ffd166;
   border: 1px solid rgba(255,209,102,0.45);
 }
+.dice-rig {
+  position: fixed; right: 12px; bottom: 12px; z-index: 50;
+  width: min(380px, calc(100vw - 24px)); max-height: 70vh; overflow-y: auto;
+  background: #0f1626; border: 1px solid rgba(255,209,102,0.45); border-radius: 12px;
+  padding: 10px 12px; box-shadow: 0 8px 28px rgba(0,0,0,0.5); font-size: 13px;
+}
+.dice-rig-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: #ffd166; }
+.dice-rig-close { padding: 2px 8px; font-size: 12px; }
+.dice-rig-row { margin-bottom: 10px; }
+.dice-rig-label { margin-bottom: 4px; }
+.dice-rig-dim { color: var(--muted); font-size: 11px; }
+.dice-rig-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.dice-rig-btn { padding: 4px 10px; font-size: 12px; background: transparent; border: 1px solid #2a3556; color: var(--ink); border-radius: 8px; }
+.dice-rig-btn.dice-rig-sel { background: rgba(255,209,102,0.18); border-color: #ffd166; color: #ffd166; }
+.dice-rig-pick { margin: 4px 0; line-height: 1.4; }
+.dice-rig-x { padding: 0 6px; font-size: 11px; margin-left: 4px; background: transparent; border: 1px solid #2a3556; color: var(--muted); border-radius: 6px; }
+.dice-rig-list { margin-bottom: 10px; }
+.dice-rig-cat { border-top: 1px solid #1f2a44; padding: 4px 0; }
+.dice-rig-cat summary { cursor: pointer; padding: 3px 0; font-weight: 600; }
+.dice-rig-card { display: block; width: 100%; text-align: left; margin: 4px 0; padding: 6px 8px; font-size: 12px; line-height: 1.35;
+  background: transparent; border: 1px solid #2a3556; color: var(--ink); border-radius: 8px; white-space: normal; }
+.dice-rig-card.dice-rig-sel { background: rgba(255,209,102,0.18); border-color: #ffd166; color: #ffd166; }
 .dice-finished { width: 100%; max-width: 420px; text-align: center; padding: 14px; border: 1px solid #2a3556; border-radius: 14px; }
 .dice-finished-title { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
 .dice-finished-sub { font-size: 13px; color: var(--muted); }
