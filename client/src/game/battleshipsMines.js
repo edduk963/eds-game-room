@@ -11,9 +11,9 @@ export const MINE_FORFEITS = [
   'Spank your balls {d6} times.',
   'Hold a plank for 30 seconds.',
   'Hands behind your back until your next turn.',
-  'Kneel until your next turn.',
+  'Hands on your head until your next turn.',
   'One ball smack for every ship you have lost (at least one).',
-  'Narrate your next payout out loud.',
+  'Count your next payout out loud, second by second.',
   '20 seconds of stroking, as fast as you can.',
 ];
 
