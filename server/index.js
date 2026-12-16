@@ -101,6 +101,15 @@ const VALID_SPELL_IDS = new Set(['gust','bolt','mirror','confiscate','mend','rus
 const VALID_VIBE_MODES = new Set(['random','vibrate','pulse','wave','massage','tease','chacha','step','ramp','tempo','heartbeat']);
 const VALID_VIBE_TEMPOS = new Set([0.5, 1, 2, 5, 10]);
 
+// Wizard Island: what a player picked for a spell or card (an island or mode index, a
+// player key, 'wizard', or up to 3 card ids). Anything else is dropped.
+function wiArg(v) {
+  if (Number.isInteger(v) && v >= 0 && v < 1000) return v;
+  if (['A', 'B', 'C', 'wizard'].includes(v)) return v;
+  if (Array.isArray(v)) return v.filter(n => Number.isInteger(n) && n >= 0 && n < 1000).slice(0, 3);
+  return undefined;
+}
+
 // Wizard Island: which roles are actually seated at the table right now — used to
 // gate every wi_*_ready aggregation (roll/battle/forfeit/dest/coop) so a 3-player
 // session waits for guest2 too, same as the host+guest-only 2-player wire shape.
@@ -589,7 +598,8 @@ wss.on('connection', (ws) => {
       if (typeof msg.spellName === 'string') {
         // New-format spell play (spell name from card data) — include which role played
         // it so a 3-player session can tell the two other clients apart, not just "not me".
-        broadcast(s, { type: 'wi_spell_play', spellName: msg.spellName.slice(0, 64), role }, ws);
+        const arg = wiArg(msg.arg);
+        broadcast(s, { type: 'wi_spell_play', spellName: msg.spellName.slice(0, 64), role, ...(arg !== undefined ? { arg } : {}) }, ws);
       } else if (typeof msg.spellId === 'string' && VALID_SPELL_IDS.has(msg.spellId)) {
         // Legacy spell play
         const targetIsland = Number.isInteger(msg.targetIsland) && msg.targetIsland >= 0 && msg.targetIsland <= 7 ? msg.targetIsland : -1;
@@ -666,7 +676,20 @@ wss.on('connection', (ws) => {
         type: 'wi_inv_sync', role,
         reason: manual ? 'manual' : 'card',
         seq: Number.isInteger(msg.seq) ? msg.seq : 0,
-        ...(manual ? { drop: ids(msg.drop), played: ids(msg.played) } : { inv: ids(msg.inv), spells: ids(msg.spells) }),
+        ...(manual ? { drop: ids(msg.drop), played: ids(msg.played) } : { inv: ids(msg.inv), spells: ids(msg.spells), ...(wiArg(msg.choice) !== undefined ? { choice: wiArg(msg.choice) } : {}) }),
+      }, ws);
+      return;
+    }
+
+    // A once-per-battle card action (sacrifice, bloodlust, testosterone; tagged with the
+    // battle it belongs to), a press-ups bonus, or a Locator reveal. Pure relay: sent
+    // before the sender's next "ready", so every client has it before the roll or reveal.
+    if (msg.type === 'wi_action' && ['sacrifice', 'bloodlust', 'testosterone', 'pressups', 'locator'].includes(msg.kind)) {
+      const arg = wiArg(msg.arg);
+      broadcast(s, {
+        type: 'wi_action', role, kind: msg.kind,
+        ...(Number.isInteger(msg.battle) ? { battle: msg.battle } : {}),
+        ...(arg !== undefined ? { arg } : {}),
       }, ws);
       return;
     }

@@ -86,6 +86,7 @@ export const MSG = {
   WI_MERCY: 'wi_mercy',
   WI_MERCY_GO: 'wi_mercy_go',
   WI_COOP_COMBINE: 'wi_coop_combine',
+  WI_ACTION: 'wi_action',
   BTD_PLAY: 'btd_play',
   BTD_OPP_PLAY: 'btd_opp_play',
   BTD_NEXT_READY: 'btd_next_ready',
