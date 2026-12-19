@@ -40,6 +40,8 @@ const PANIC_MIN_HOLD_MS = 2000;
 const PANIC_QUIET_MS = 1500;
 let suppressUntil = 0;
 const suppressed = () => performance.now() < suppressUntil;
+// Read-only check (unlike blocked(), asking doesn't hold the gate shut any longer).
+export const isHardStopped = suppressed;
 function blocked() {
   if (!suppressed()) return false;
   suppressUntil = Math.max(suppressUntil, performance.now() + PANIC_QUIET_MS);

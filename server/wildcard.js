@@ -24,12 +24,12 @@ export const WC = {
   RAID_CHEAT_ESCAPE: 2, // Escape the Wildcard loses when a Raid catches a cheat
   MIN_SPEND: 5,
   REMOTE: {
-    BREAK: 15,          // Planner earns when the Wildcard breaks the rules
-    CHEAT: 10,          // Planner earns per cheat caught in a Raid
-    DON_TAILS: 10,      // Planner earns when a Double or Nothing comes up tails
-    FORCED_DRAW: 5,     // Wildcard earns when the Planner has to draw
-    HONEST_RAID: 15,    // Wildcard earns when the Planner raids an honest Stash
-    SCRAMBLE: 10,       // Wildcard earns from a Scramble
+    BREAK: 30,          // Planner earns when the Wildcard breaks the rules
+    CHEAT: 20,          // Planner earns per cheat caught in a Raid
+    DON_TAILS: 20,      // Planner earns when a Double or Nothing comes up tails
+    FORCED_DRAW: 10,     // Wildcard earns when the Planner has to draw
+    HONEST_RAID: 30,    // Wildcard earns when the Planner raids an honest Stash
+    SCRAMBLE: 20,       // Wildcard earns from a Scramble
   },
 };
 

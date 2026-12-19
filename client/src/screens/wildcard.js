@@ -17,7 +17,7 @@ const COLORS = ['red', 'yellow', 'green', 'blue'];
 const COLOR_HEX = { red: '#c62828', yellow: '#f9a825', green: '#2e7d32', blue: '#1565c0' };
 const CHAOS_INFO = {
   slip:     { icon: '🦶', name: 'Slip',     desc: '+1 Escape. No cost.' },
-  scramble: { icon: '🌀', name: 'Scramble', desc: "Shuffles the Planner's Foresight away. You get 10s Remote." },
+  scramble: { icon: '🌀', name: 'Scramble', desc: "Shuffles the Planner's Foresight away. You get 20s Remote." },
   pin:      { icon: '📌', name: 'Pin',      desc: 'The Planner strokes until he plays a card of the current colour.' },
   dare:     { icon: '🪙', name: 'Dare',     desc: 'Coin flip: the loser draws 3 and edges once.' },
 };
@@ -33,7 +33,7 @@ const QUICK_REF = {
       <b>Raid when</b> you think the Stash has a card that doesn't match its colour tag. Catch a cheat: −2 Escape. If it's honest, you draw 1 and edge.<br>
       <b>Watch out for</b> a full Stash (it cashes in on his next turn) and the Escape track reaching 4.`,
   W: `<b>Your goal:</b> get rid of your cards, or reach 6 Escape.<br>
-      <b>Each turn:</b> play a match, break the rules (+1 Escape, but you draw 1 and he gets 15s and an Opening), stash a card face down (you draw 1), or draw.<br>
+      <b>Each turn:</b> play a match, break the rules (+1 Escape, but you draw 1 and he gets 30s and an Opening), stash a card face down (you draw 1), or draw.<br>
       <b>Getaway:</b> going out only wins once you're on 2+ Escape. Before that, emptying your hand just draws you 2.<br>
       <b>Stash:</b> 3 cards cash in for +2 Escape. Cards that don't match their colour tag are cheats. If he raids and finds one, you pay. If he raids an honest Stash, he pays.<br>
       <b>Chaos cards:</b> Slip, Scramble, Pin, Dare — always playable.<br>
@@ -116,9 +116,15 @@ export function renderWildcard(root) {
       && !vibeSuppressIds.has(f.id) && (f.endsInMs == null || msLeft(f.endsInMs) > 0));
   }
   function applyVibe() {
+    // While a Hard Stop holds the toy, don't record a level: startContinuousVibe() would be
+    // refused, and with curLevel already set the vibe would never be re-sent afterwards.
+    if (haptics.isHardStopped()) { curLevel = 0; return; }
     let lvl = 0;
-    if (incomingActive()) lvl = remoteLevelIn;
-    for (const f of myVibeForfeits()) lvl = Math.max(lvl, f.level ?? ALARM_LEVEL);
+    // Once the game is closed the last view is stale: its forfeits must not restart the toy.
+    if (!closedBy) {
+      if (incomingActive()) lvl = remoteLevelIn;
+      for (const f of myVibeForfeits()) lvl = Math.max(lvl, f.level ?? ALARM_LEVEL);
+    }
     if (lvl === curLevel) return;
     curLevel = lvl;
     if (lvl > 0) haptics.startContinuousVibe(lvl);
@@ -335,7 +341,7 @@ export function renderWildcard(root) {
       const what = card.kind === 'chaos' ? CHAOS_INFO[card.value].desc : card.kind === 'wild' ? 'Choose the colour.' : 'Matches — play it.';
       opts.push(`<button class="btn wc-opt" data-opt="play"${tip(card.kind === 'chaos' ? 'Play this Chaos card. Always legal, even when Locked, and the colour stays the same.' : card.kind === 'wild' ? 'Play the wild and choose the colour in play. Playing by the rules ends a run-of-4 stroke.' : 'Play this matching card onto the pile. Playing by the rules ends a run-of-4 stroke.')}><b>Play</b><small>${esc(what)}</small></button>`);
     }
-    if (canBreak) opts.push(`<button class="btn wc-opt wc-opt-break" data-opt="break"${tip("Play this card even though it doesn't match. It sets the colour and number. You move +1 on the Escape track, then draw 1 card. The Planner gets 15s of Remote time, and his next play may also match the card you covered. Not allowed while Locked.")}><b>Break the rules</b><small>+1 Escape · you draw 1 · ${nameOf('P')} gets 15s and an Opening</small></button>`);
+    if (canBreak) opts.push(`<button class="btn wc-opt wc-opt-break" data-opt="break"${tip("Play this card even though it doesn't match. It sets the colour and number. You move +1 on the Escape track, then draw 1 card. The Planner gets 30s of Remote time, and his next play may also match the card you covered. Not allowed while Locked.")}><b>Break the rules</b><small>+1 Escape · you draw 1 · ${nameOf('P')} gets 30s and an Opening</small></button>`);
     if (canStash) opts.push(`<button class="btn wc-opt wc-opt-stash" data-opt="stash"${tip(`Put this card face down in the Stash, tagged ${tag}, then draw 1. ${view.rules.stashSize} cards cash in for +2 Escape at the start of your next turn. If he Raids and finds a cheat you pay; if it's all honest, he pays.`)}><b>Stash it</b><small>You draw 1 · Tag: <span class="wc-dot" style="background:${COLOR_HEX[tag]}"></span>${tag} — this would be <b class="${honest ? 'wc-honest' : 'wc-cheat'}">${honest ? 'HONEST' : 'A CHEAT'}</b></small></button>`);
     if (!opts.length) {
       onError({ detail: { error: locked ? "You're Locked: only matching cards this turn." : "You can't do anything with that card right now." } });
@@ -359,8 +365,8 @@ export function renderWildcard(root) {
     const el = overlay(`
       <div class="uno-color-title">Raid the Stash?</div>
       <p class="wc-sheet-text">All ${view.stash.length} card${view.stash.length > 1 ? 's' : ''} get revealed.<br>
-      <b>Any cheat:</b> he takes them back, −2 Escape, edges once per cheat, you get 10s Remote each.<br>
-      <b>All honest:</b> you draw 1, edge once (Foresight hidden until done), he gets 15s Remote.</p>
+      <b>Any cheat:</b> he takes them back, −2 Escape, edges once per cheat, you get 20s Remote each.<br>
+      <b>All honest:</b> you draw 1, edge once (Foresight hidden until done), he gets 30s Remote.</p>
       <button class="btn wc-opt-break" id="wc-raid-go" style="width:100%"${tip('Reveal every Stash card now. This uses your turn.')}>Raid!</button>`);
     el.querySelector('#wc-raid-go').addEventListener('click', () => { el.remove(); send('raid'); });
   }
@@ -447,8 +453,8 @@ export function renderWildcard(root) {
     if (mine && offered) {
       actions = `<div class="wc-ff-actions">
         <button class="btn wc-small-btn" data-don-take="${f0.id}"${tip(parts.length > 1 ? 'Accept the whole combo as it is.' : 'Accept the forfeit as it is.')}>Take it</button>
-        <button class="btn wc-small-btn wc-don" data-don-flip="${f0.id}"${tip(`Flip a coin. Heads: skip ${parts.length > 1 ? 'the whole combo' : 'this forfeit'}. Tails: ${tailsText}, and ${nameOf('P')} gets 10s of Remote time.`)}>🪙 Double or Nothing</button></div>
-        <div class="wc-ff-note">Heads: skip ${parts.length > 1 ? 'all of it' : 'it'}. Tails: ${tailsText}, and ${nameOf('P')} gets 10s.${parts.some(f => f.until) ? ' "Until" parts are in force while you decide.' : ''}</div>`;
+        <button class="btn wc-small-btn wc-don" data-don-flip="${f0.id}"${tip(`Flip a coin. Heads: skip ${parts.length > 1 ? 'the whole combo' : 'this forfeit'}. Tails: ${tailsText}, and ${nameOf('P')} gets 20s of Remote time.`)}>🪙 Double or Nothing</button></div>
+        <div class="wc-ff-note">Heads: skip ${parts.length > 1 ? 'all of it' : 'it'}. Tails: ${tailsText}, and ${nameOf('P')} gets 20s.${parts.some(f => f.until) ? ' "Until" parts are in force while you decide.' : ''}</div>`;
     } else if (offered) {
       actions = '<div class="wc-ff-note">Deciding: take it or Double or Nothing…</div>';
     }
@@ -477,8 +483,8 @@ export function renderWildcard(root) {
     const presets = [5, 10, 15, 30].filter(n => n <= bank);
     const spendTip = (n) => `Spend ${n}s driving ${nameOf(opp())}'s vibe with a slider, any time (even on their turn). One spend at a time. Stop early to get unused seconds back.`;
     const earnTip = me() === 'P'
-      ? 'You earn Remote time when the Wildcard breaks the rules (+15s), and per cheat you catch in a Raid (+10s), and when he loses a Double or Nothing (+10s). Left over at the end of the game, it is lost.'
-      : 'You earn Remote time when the Planner has to draw because he can\'t play (+5s), raids an honest Stash (+15s), and when you Scramble him (+10s). If you escape, what is left is spent at once; otherwise it is lost at the end.';
+      ? 'You earn Remote time when the Wildcard breaks the rules (+30s), and per cheat you catch in a Raid (+20s), and when he loses a Double or Nothing (+20s). Left over at the end of the game, it is lost.'
+      : 'You earn Remote time when the Planner has to draw because he can\'t play (+10s), raids an honest Stash (+30s), and when you Scramble him (+20s). If you escape, what is left is spent at once; otherwise it is lost at the end.';
     const buttons = mine ? '<span class="wc-muted">Spending — use the slider</span>'
       : bank < view.rules.minSpend ? `<span class="wc-muted">Min spend ${view.rules.minSpend}s</span>`
       : `${presets.map(n => `<button class="btn wc-small-btn" data-spend="${n}"${tip(spendTip(n))}>${n}s</button>`).join('')}${bank > 30 || !presets.includes(bank) ? `<button class="btn wc-small-btn" data-spend="${bank}"${tip(spendTip(bank))}>All ${bank}s</button>` : ''}`;
@@ -503,9 +509,9 @@ export function renderWildcard(root) {
         `<button class="btn wc-order${o[k] ? '' : ' wc-used'}" data-order="${k}"${tip(ORDER_TIPS[k] + (o[k] ? ' Use one Order per turn, on top of your normal move.' : ' Already used.'))} ${!myTurn || !o[k] || view.orderUsedThisTurn || extraDisabled ? 'disabled' : ''}>${label}</button>`;
       const main = view.plannerDrawn
         ? `<button class="btn" id="wc-keep"${tip('Keep the card you just drew in your hand and end your turn.')} ${myTurn ? '' : 'disabled'}>Keep it (end turn)</button>`
-        : `<button class="btn ghost" id="wc-draw"${tip("Draw 1 card. If it matches, you can play it straight away. If you had nothing playable, the Wildcard gets 5s of Remote time.")} ${myTurn ? '' : 'disabled'}>Draw</button>
+        : `<button class="btn ghost" id="wc-draw"${tip("Draw 1 card. If it matches, you can play it straight away. If you had nothing playable, the Wildcard gets 10s of Remote time.")} ${myTurn ? '' : 'disabled'}>Draw</button>
            <button class="btn ${runMode ? 'wc-active-btn' : 'ghost'}" id="wc-run"${tip('Play 3 or more numbers in a row in one colour, all at once (up or down). The first card has to match. A run of 4+ makes the Wildcard stroke until he next plays a matching card.')} ${myTurn ? '' : 'disabled'}>${runMode ? 'Cancel run' : 'Run…'}</button>
-           <button class="btn wc-raid" id="wc-raid"${tip('Reveal the whole Stash. Any cheat: he takes the cards back, −2 Escape, edges once per cheat, and you get 10s Remote per cheat. All honest: you draw 1, edge once with Foresight hidden, and he gets 15s Remote. Uses your turn.')} ${myTurn && view.stash.length ? '' : 'disabled'}>Raid${view.stash.length ? ` (${view.stash.length})` : ''}</button>`;
+           <button class="btn wc-raid" id="wc-raid"${tip('Reveal the whole Stash. Any cheat: he takes the cards back, −2 Escape, edges once per cheat, and you get 20s Remote per cheat. All honest: you draw 1, edge once with Foresight hidden, and he gets 30s Remote. Uses your turn.')} ${myTurn && view.stash.length ? '' : 'disabled'}>Raid${view.stash.length ? ` (${view.stash.length})` : ''}</button>`;
       const runBar = runMode
         ? `<div class="wc-runbar">Tap cards in order (3+ in a row, one colour, first must match): <b>${runSel.length}</b> picked
             <button class="btn wc-small-btn" id="wc-run-go"${tip('Play the selected cards in the order you picked them.')} ${runSel.length >= 3 ? '' : 'disabled'}>Play run</button></div>` : '';
